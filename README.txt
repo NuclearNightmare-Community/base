@@ -12,6 +12,9 @@ The base pack every mod in the Nuclear Nightmare mod catalog needs. It holds:
 - the installer Install-NNMods.ps1, this README and UE4SS's license
   (LICENSES/UE4SS-LICENSE.txt).
 
+The same installer also comes as Install-NNMods.exe, a separate download
+next to this zip on the release page (see 1a below).
+
 It is made for game version {{GAME}}. After a game update, wait for a base
 pack made for the new version.
 
@@ -52,6 +55,34 @@ under ue4ss\Mods\. Every change is printed. It records what it installed in
 nn-mods-install.json, next to NuclearNightmare\; leave that file there, the
 uninstall needs it. The last line says done (exit code 0), "refused:
 <reason>" (exit code 1) or "declined: nothing was changed" (exit code 2).
+
+
+1a. The installer as an .exe
+----------------------------
+Install-NNMods.exe is the same installer for those who prefer not to run a
+script: it carries this exact Install-NNMods.ps1 inside and runs it with
+Windows PowerShell, so it takes the same parameters, prints the same lines
+and returns the same exit codes. It is a separate download on the release
+page, not part of this zip. Put it into this extracted folder and run, in
+PowerShell or a Command Prompt in that folder:
+
+    .\Install-NNMods.exe -GameDir "<game folder>"
+
+(-Mod, -Yes and -Uninstall work as below.) Kept anywhere else, it needs
+-Pack "<path to the nn-base zip or the extracted folder>". Don't double-click
+it: without -GameDir its window closes at once; run it from PowerShell or a
+Command Prompt in the folder, as shown.
+
+It is not code-signed (signing costs money), so Windows SmartScreen may say
+"Windows protected your PC": click "More info", then "Run anyway".
+Antivirus programs may also flag it by mistake, as happens to small
+unsigned programs; then use Install-NNMods.ps1, which stays the documented
+way. Compare the files with the SHA-256 values before running either:
+
+    Install-NNMods.ps1   SHA-256 {{SCRIPT_SHA256}}
+    Install-NNMods.exe   {{INSTALLER_EXE}}
+
+In PowerShell: Get-FileHash .\Install-NNMods.exe -Algorithm SHA256
 
 
 2. Installing and enabling a mod

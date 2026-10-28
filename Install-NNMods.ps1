@@ -25,7 +25,8 @@
 .PARAMETER GameDir
   The folder that holds NuclearNightmare\ (Steam: right-click the game > Manage > Browse local files).
 .PARAMETER Pack
-  The extracted base pack folder or its nn-base-<version>.zip. Default: the folder holding this script.
+  The extracted base pack folder or its nn-base-<version>.zip. Default: the folder holding this script; run as
+  Install-NNMods.exe, the folder holding the exe.
 .PARAMETER Mod
   Mod zips (<id>-<version>.zip from the catalog) to install with it; several as -Mod a.zip,b.zip.
 .PARAMETER Yes
@@ -345,7 +346,11 @@ function Check-Game {
 }
 
 function Load-Pack {
-    $p = if ($Pack) { Full-Path $Pack } else { Full-Path $PSScriptRoot }
+    # Install-NNMods.exe runs a temp copy of this script and names both (NN_INSTALLER_EXE, NN_INSTALLER_SCRIPT):
+    # then the default pack is the exe's folder, not the temp one.
+    $p = if ($Pack) { Full-Path $Pack }
+    elseif ($env:NN_INSTALLER_EXE -and $env:NN_INSTALLER_SCRIPT -and $env:NN_INSTALLER_SCRIPT -eq $PSCommandPath) { Full-Path (Split-Path -Parent $env:NN_INSTALLER_EXE) }
+    else { Full-Path $PSScriptRoot }
     $files = New-Object Collections.Specialized.OrderedDictionary ([StringComparer]::OrdinalIgnoreCase)
     if (Test-Path -LiteralPath $p -PathType Container) {
         if ((Is-Under $p $script:game) -or (Is-Under $script:game $p)) { Refuse "the pack folder and the game folder are the same or one is inside the other: $p, $($script:game)" }
