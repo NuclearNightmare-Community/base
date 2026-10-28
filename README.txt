@@ -9,73 +9,127 @@ The base pack every mod in the Nuclear Nightmare mod catalog needs. It holds:
   (https://github.com/UE4SS-RE/RE-UE4SS/releases), with its stock mods,
   BPModLoaderMod enabled;
 - Nucleus {{NUCLEUS_VERSION}}, the shared core the catalog's mods are built on;
-- this README and UE4SS's license (LICENSES/UE4SS-LICENSE.txt).
+- the installer Install-NNMods.ps1, this README and UE4SS's license
+  (LICENSES/UE4SS-LICENSE.txt).
 
 It is made for game version {{GAME}}. After a game update, wait for a base
 pack made for the new version.
 
 
-1. Check for an existing UE4SS first
-------------------------------------
-Open the folder that holds NuclearNightmare\ (the game's install folder; in
-Steam: right-click the game > Manage > Browse local files), then go to
-NuclearNightmare\Binaries\Win64\.
-
-- Neither dwmapi.dll nor a ue4ss\ folder there: go on to step 2.
-- There is a ue4ss\UE4SS.dll: compare its SHA-256 with the UE4SS.dll line in
-  the list at the end of this file. In PowerShell:
-      Get-FileHash .\ue4ss\UE4SS.dll -Algorithm SHA256
-  If it matches, this UE4SS is already the right build: go on to step 2.
-- Any other dwmapi.dll or ue4ss\ (another UE4SS build, or UE4SS files lying
-  directly in Win64\): move dwmapi.dll and the ue4ss\ folder (and any loose
-  UE4SS files) into a backup folder outside Win64\, for example
-  ue4ss-backup-<date>\. The catalog's mods need exactly this UE4SS build.
-
-
-2. Install
+1. Install
 ----------
-If you kept a matching UE4SS in step 1, first copy its
-NuclearNightmare\Binaries\Win64\ue4ss\Mods\mods.txt somewhere outside the game
-folder: extracting replaces it.
+Extract this zip anywhere outside the game folder, for example into your
+Downloads folder. Find the game's install folder, the one that holds
+NuclearNightmare\ (in Steam: right-click the game > Manage > Browse local
+files). Close the game. Then open PowerShell in the extracted folder (in
+Explorer: right-click inside the folder > Open in Terminal) and run, with
+your game folder between the quotes:
 
-Extract this zip into the folder that holds NuclearNightmare\ (not into
-NuclearNightmare\ itself). Windows' "Extract All" proposes a subfolder named
-after the zip (nn-base-<version>); remove it from the path so the files go
-directly into the folder that holds NuclearNightmare\. The zip's own
-NuclearNightmare\ folder merges into the game's, and every file lands in its
-place. Let it replace files when asked.
+    powershell -ExecutionPolicy Bypass -File .\Install-NNMods.ps1 -GameDir "<game folder>"
 
-The shipped ue4ss\Mods\mods.txt already lists Nucleus first. If you copied your
-old mods.txt aside, add your own mod lines from it back into the new one, above
-"Keybinds : 1", with "Nucleus : 1" staying the first line.
+"-ExecutionPolicy Bypass" lets Windows run this one script for this one run;
+it changes no setting. Install-NNMods.ps1 is a plain text file: open it in
+Notepad to read what it does. Before it writes anything it checks the game's
+NuclearNightmare\Binaries\Win64\ folder:
+
+- No UE4SS there: it installs everything.
+- This exact UE4SS build already there: it keeps it, with your settings,
+  stock mods and mods.txt, adds only missing UE4SS files, and installs or
+  updates Nucleus (a newer Nucleus is kept).
+- Anything else (another UE4SS build, another dwmapi.dll, a ue4ss\ folder
+  without UE4SS.dll, or UE4SS files lying directly in Win64\): it stops and
+  prints a "conflict:" line for each, with its SHA-256 and version. The
+  catalog's mods need exactly UE4SS {{UE4SS}}, so it offers to move those
+  files into a backup folder next to NuclearNightmare\
+  (ue4ss-backup-<date>\) and then install this one. Answer y to accept; any
+  other answer changes nothing. -Yes accepts without asking.
+
+When this exact UE4SS was already there, it edits ue4ss\Mods\mods.txt
+instead of replacing it: "Nucleus : 1" becomes the first line and your own
+lines stay. Otherwise it writes this pack's mods.txt; after a back-up-and-
+replace, your old mods.txt (with your old mod lines) is in the backup folder
+under ue4ss\Mods\. Every change is printed. It records what it installed in
+nn-mods-install.json, next to NuclearNightmare\; leave that file there, the
+uninstall needs it. The last line says done (exit code 0), "refused:
+<reason>" (exit code 1) or "declined: nothing was changed" (exit code 2).
 
 
-3. Enabling a mod
------------------
-Extract a mod's zip the same way, into the folder that holds NuclearNightmare\.
-Then open NuclearNightmare\Binaries\Win64\ue4ss\Mods\mods.txt in a text editor
-and add the mod's line, <Name> : 1, above the line "Keybinds : 1" (never at the
-end). <Name> is the folder name the mod's zip puts under ue4ss\Mods\. A mod
-whose zip puts no folder under ue4ss\Mods\ (paks only) needs no mods.txt line.
-Nucleus stays the first line. For example:
-    Nucleus : 1
-    ...
-    MyMod : 1
-    ; Built-in keybinds, do not move up!
-    Keybinds : 1
+2. Installing and enabling a mod
+--------------------------------
+Pass the mod's zip to the installer (several as -Mod a.zip,b.zip):
 
-To turn a mod off, change its 1 to 0.
+    powershell -ExecutionPolicy Bypass -File .\Install-NNMods.ps1 -GameDir "<game folder>" -Mod "<path to the mod zip>"
+
+It installs the mod's files and adds the mod's line, <Name> : 1, to mods.txt
+above the comment lines before "Keybinds : 1". Run it again for later mods;
+the base pack's files already in place are kept. A mod whose zip puts no
+folder under ue4ss\Mods\ (paks only) needs no mods.txt line. To turn a mod
+off, change its 1 to 0 in mods.txt.
 
 
-4. Uninstall
+3. Uninstall
 ------------
-Close the game. Delete the whole NuclearNightmare\Binaries\Win64\ue4ss\ folder
-(UE4SS also writes files of its own there, such as UE4SS.log) and
-NuclearNightmare\Binaries\Win64\dwmapi.dll. Then delete the other files listed
-at the end of this file (their paths are relative to the folder that holds
-NuclearNightmare\), this README and LICENSES\UE4SS-LICENSE.txt, and the files
-of any mod zips you installed. If you made a backup in step 1, move its
-dwmapi.dll and ue4ss\ back into NuclearNightmare\Binaries\Win64\.
+Close the game and run:
+
+    powershell -ExecutionPolicy Bypass -File .\Install-NNMods.ps1 -GameDir "<game folder>" -Uninstall
+
+It removes what nn-mods-install.json records and moves a backup made by the
+install back into NuclearNightmare\Binaries\Win64\. If the installer found
+no UE4SS or replaced one, the whole ue4ss\ folder goes, including mods
+installed into it later and UE4SS's own files such as UE4SS.log.
+
+
+4. Installing by hand (if you can't run the script)
+----------------------------------------------------
+a. Check for an existing UE4SS. Open the folder that holds NuclearNightmare\
+   and go to NuclearNightmare\Binaries\Win64\.
+   - Neither dwmapi.dll nor a ue4ss\ folder there: go on to b.
+   - There is a ue4ss\UE4SS.dll: compare its SHA-256 with the UE4SS.dll line
+     in the list at the end of this file. In PowerShell:
+         Get-FileHash .\ue4ss\UE4SS.dll -Algorithm SHA256
+     If it matches, this UE4SS is already the right build: go on to b.
+   - Any other dwmapi.dll or ue4ss\ (another UE4SS build, or UE4SS files
+     lying directly in Win64\): move dwmapi.dll and the ue4ss\ folder (and
+     any loose UE4SS files) into a backup folder outside Win64\, for example
+     ue4ss-backup-<date>\. The catalog's mods need exactly this UE4SS build.
+
+b. If you kept a matching UE4SS in a, first copy its
+   NuclearNightmare\Binaries\Win64\ue4ss\Mods\mods.txt somewhere outside the
+   game folder: extracting replaces it.
+
+   Extract this zip into the folder that holds NuclearNightmare\ (not into
+   NuclearNightmare\ itself). Windows' "Extract All" proposes a subfolder
+   named after the zip (nn-base-<version>); remove it from the path so the
+   files go directly into the folder that holds NuclearNightmare\. The zip's
+   own NuclearNightmare\ folder merges into the game's, and every file lands
+   in its place. Let it replace files when asked.
+
+   The shipped ue4ss\Mods\mods.txt already lists Nucleus first. If you
+   copied your old mods.txt aside, add your own mod lines from it back into
+   the new one, above "Keybinds : 1", with "Nucleus : 1" staying the first
+   line.
+
+c. To enable a mod, extract its zip the same way, into the folder that holds
+   NuclearNightmare\. Then open
+   NuclearNightmare\Binaries\Win64\ue4ss\Mods\mods.txt in a text editor and
+   add the mod's line, <Name> : 1, above the line "Keybinds : 1" (never at
+   the end). <Name> is the folder name the mod's zip puts under ue4ss\Mods\.
+   Nucleus stays the first line. For example:
+       Nucleus : 1
+       ...
+       MyMod : 1
+       ; Built-in keybinds, do not move up!
+       Keybinds : 1
+
+d. To uninstall by hand: close the game. Delete the whole
+   NuclearNightmare\Binaries\Win64\ue4ss\ folder (UE4SS also writes files of
+   its own there, such as UE4SS.log) and
+   NuclearNightmare\Binaries\Win64\dwmapi.dll. Then delete the other files
+   listed at the end of this file (their paths are relative to the folder
+   that holds NuclearNightmare\), this README, Install-NNMods.ps1 and
+   LICENSES\UE4SS-LICENSE.txt, and the files of any mod zips you installed.
+   If you made a backup in a, move its dwmapi.dll and ue4ss\ back into
+   NuclearNightmare\Binaries\Win64\.
 
 
 Antivirus warnings
