@@ -32,7 +32,10 @@ your game folder between the quotes:
 
 "-ExecutionPolicy Bypass" lets Windows run this one script for this one run;
 it changes no setting. Install-NNMods.ps1 is a plain text file: open it in
-Notepad to read what it does. Before it writes anything it checks the game's
+Notepad to read what it does. It refuses a pack whose UE4SS isn't the pinned
+build; it can't tell whether this zip was altered, so compare the zip's
+SHA-256 with the one on the release page first. Before it writes anything it
+checks the game's
 NuclearNightmare\Binaries\Win64\ folder:
 
 - No UE4SS there: it installs everything.
