@@ -10,14 +10,27 @@
   NuclearNightmare\Binaries\Win64\ (W):
     fresh     no W\dwmapi.dll, no W\ue4ss\, no UE4SS files directly in W: every pack file is installed;
     existing  W\ue4ss\UE4SS.dll is the pinned build: only missing UE4SS files are added (settings, stock mods
-              and mods.txt are kept) and Nucleus is replaced only when absent or older;
+              and mods.txt are kept) and Nucleus is replaced only when absent or older. When W\dwmapi.dll is
+              missing (UE4SS switched off, e.g. renamed to dwmapi.dll.off) it asks "Turn UE4SS back on?
+              [y/N]" (-Ue4ssOn answers instead; -Yes does not): no leaves dwmapi.dll absent and installs the rest;
     conflict  another dwmapi.dll or UE4SS.dll, a ue4ss\ folder without UE4SS.dll, or UE4SS files directly in
               W: each is named on a "conflict:" line, and the script offers to move them into
               <game>\ue4ss-backup-<date>\ and install as fresh. Nothing changes unless the offer is accepted
               (-Yes, or answering y).
   Then it installs the pack's NuclearNightmare\ files and the -Mod zips, puts "Nucleus : 1" first in
   ue4ss\Mods\mods.txt and each mod's "<Name> : 1" above the comment lines before "Keybinds : 1", and records
-  what it did in <game>\nn-mods-install.json. -Uninstall reverses it and restores the backup.
+  what it did in <game>\nn-mods-install.json.
+
+  It never overwrites or deletes a file it didn't write: before it writes a file or empties a folder (an older
+  or unknown Nucleus, a Mods\<Name>\ replaced by -Mod, a pak at the same path, the mods.txt it edits), each
+  file there that no earlier install recorded is moved into <game>\ue4ss-backup-<date>\ at its path under
+  NuclearNightmare\ (one "backup:" line each). -Uninstall removes the recorded files and puts every backed-up
+  file back. After a fresh or replaced install it also moves whatever else is under W\ue4ss\ (mods, settings
+  and logs added later) into <game>\ue4ss-leftovers-<date>\ and names it; after an existing-mode install
+  (the pinned UE4SS was already there) files the player added under W\ue4ss\ stay in place. A mods.txt
+  edited in place is put back as it was when it is unchanged since the install; otherwise only the added
+  lines are removed and the backup folder stays, holding the original mods.txt (delete it once the current
+  mods.txt is as wanted).
 
   Output: one report line per action on stdout. Exit 0 when done; 1 with a last line "refused: <reason>"
   (nothing was written unless the reason says otherwise); 2 with "declined: nothing was changed".
@@ -31,12 +44,19 @@
   Mod zips (<id>-<version>.zip from the catalog) to install with it; several as -Mod a.zip,b.zip.
 .PARAMETER Yes
   Accepts the back-up-and-replace offer without asking.
+.PARAMETER Ue4ssOn
+  Answers "Turn UE4SS back on?" without asking, when the pinned UE4SS is installed but switched off (no
+  Win64\dwmapi.dll): true, $true or 1 turns it on (writes the pack's dwmapi.dll), false, $false or 0 leaves it
+  off. Case is ignored; any other value is always refused, even when UE4SS isn't switched off (a valid value
+  is then ignored).
 .PARAMETER Uninstall
-  Removes what nn-mods-install.json records and restores the UE4SS backup, if any.
+  Removes what nn-mods-install.json records and puts the backup (and every file moved into it) back.
 .EXAMPLE
   powershell -ExecutionPolicy Bypass -File .\Install-NNMods.ps1 -GameDir "C:\Program Files (x86)\Steam\steamapps\common\Nuclear Nightmare"
 .EXAMPLE
   powershell -ExecutionPolicy Bypass -File .\Install-NNMods.ps1 -GameDir "D:\Games\Nuclear Nightmare" -Mod .\clock-1.0.0.zip
+.EXAMPLE
+  powershell -ExecutionPolicy Bypass -File .\Install-NNMods.ps1 -GameDir "D:\Games\Nuclear Nightmare" -Mod .\clock-1.0.0.zip -Ue4ssOn true
 .EXAMPLE
   powershell -ExecutionPolicy Bypass -File .\Install-NNMods.ps1 -GameDir "D:\Games\Nuclear Nightmare" -Uninstall
 #>
@@ -46,9 +66,12 @@ param(
     [string] $Pack,
     [string[]] $Mod,
     [switch] $Yes,
+    # A string, not [bool]: a [bool] parameter can't bind through -File in Windows PowerShell 5.1 or pwsh 7.
+    [string] $Ue4ssOn,
     [switch] $Uninstall
 )
 $ErrorActionPreference = 'Stop'
+$Ue4ssOnGiven = $PSBoundParameters.ContainsKey('Ue4ssOn')
 
 # SHA-256 of the pinned UE4SS v3.0.1-1181-g83330635 files (base-pack/base.json; base-pack.ps1 checks they match).
 $PinnedDwmapi = '93b9431a5a4f32c675d269c5da1c9b3ec6f88552ec20c282ab435f411e9271fb'
@@ -66,6 +89,7 @@ $ExeRel = "$Win64Rel/NuclearNightmare-Win64-Shipping.exe"
 $SemverRx = '^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?\z'
 $NameRx = '^[A-Za-z0-9_-]+\z'
 $BackupRx = '^ue4ss-backup-\d{4}-\d{2}-\d{2}(-\d+)?\z'
+$Sha256Rx = '^[0-9a-f]{64}\z'
 $OldLayoutItems = 'UE4SS.dll', 'UE4SS-settings.ini', 'UE4SS.log', 'xinput1_3.dll', 'Mods'
 $BackupItemNames = @('dwmapi.dll', 'ue4ss') + $OldLayoutItems
 $Ci = [StringComparison]::OrdinalIgnoreCase
@@ -73,6 +97,18 @@ $Ci = [StringComparison]::OrdinalIgnoreCase
 $script:refusal = $null
 function Refuse([string] $message) { $script:refusal = $message; throw $message }
 function Report([string] $line) { [Console]::Out.WriteLine($line) }
+# "1 file", "2 files".
+function Count-Of([int] $n, [string] $noun) { if ($n -eq 1) { "1 $noun" } else { "$n ${noun}s" } }
+# A game-relative path ("NuclearNightmare/...") as printed in reports (backslashes).
+function Win([string] $rel) { $rel -replace '/', '\' }
+# -Ue4ssOn as $true / $false, $null when not given; any other value is refused.
+function Ue4ssOn-Answer {
+    if (-not $Ue4ssOnGiven) { return $null }
+    $v = "$Ue4ssOn".Trim()
+    if ($v -ieq 'true' -or $v -ieq '$true' -or $v -ceq '1') { return $true }
+    if ($v -ieq 'false' -or $v -ieq '$false' -or $v -ceq '0') { return $false }
+    Refuse "-Ue4ssOn '$Ue4ssOn' is not true or false (true, false, `$true, `$false, 1 or 0)"
+}
 
 function Hex([byte[]] $b) { ([BitConverter]::ToString($b) -replace '-', '').ToLowerInvariant() }
 function Sha-Bytes([byte[]] $b) {
@@ -262,7 +298,10 @@ function Read-State([string] $path) {
     try { $s = [IO.File]::ReadAllText($path, [Text.Encoding]::UTF8) | ConvertFrom-Json } catch { Refuse "$StateName is not valid JSON: $path" }
     if ($s -isnot [Management.Automation.PSCustomObject]) { Refuse "$StateName is not a JSON object: $path" }
     $names = @($s.PSObject.Properties | ForEach-Object { $_.Name })
-    foreach ($f in 'schema', 'base', 'mode', 'backup', 'backup_items', 'files', 'mods_txt_added') {
+    if (($s.schema -is [int] -or $s.schema -is [long]) -and $s.schema -gt 1) {
+        Refuse "$StateName was written by a newer installer (schema $($s.schema)); use that installer or a newer one: $path"
+    }
+    foreach ($f in 'schema', 'base', 'mode', 'backup', 'backup_items', 'files', 'preserved', 'mods_txt_added', 'mods_txt_sha256') {
         if ($names -cnotcontains $f) { Refuse "$StateName field ${f}: missing" }
     }
     if ($s.schema -isnot [int] -and $s.schema -isnot [long] -or $s.schema -ne 1) { Refuse "$StateName field schema: not 1" }
@@ -274,19 +313,29 @@ function Read-State([string] $path) {
     if (@($items | Select-Object -Unique).Count -ne $items.Count) { Refuse "$StateName field backup_items: an item is listed twice" }
     if ($null -eq $s.backup -and $items.Count) { Refuse "$StateName field backup_items: items without a backup folder" }
     if ($s.mode -ceq 'replaced' -and $null -eq $s.backup) { Refuse "$StateName field backup: null in mode replaced" }
-    if ($s.mode -ceq 'existing' -and $null -ne $s.backup) { Refuse "$StateName field backup: set in mode existing" }
+    if ($s.mode -ceq 'existing' -and $items.Count) { Refuse "$StateName field backup_items: items in mode existing" }
     $files = Str-Array $s.files 'files'
     foreach ($f in $files) {
         if (-not (Is-SafeRel $f) -or -not $f.StartsWith('NuclearNightmare/', [StringComparison]::Ordinal)) { Refuse "$StateName field files: '$f' is not a path under NuclearNightmare/" }
     }
+    $kept = Str-Array $s.preserved 'preserved'
+    foreach ($f in $kept) {
+        if (-not (Is-SafeRel $f) -or -not $f.StartsWith('NuclearNightmare/', [StringComparison]::Ordinal)) { Refuse "$StateName field preserved: '$f' is not a path under NuclearNightmare/" }
+    }
+    if (@($kept | ForEach-Object { $_.ToLowerInvariant() } | Select-Object -Unique).Count -ne $kept.Count) { Refuse "$StateName field preserved: a path is listed twice" }
+    if ($null -eq $s.backup -and $kept.Count) { Refuse "$StateName field preserved: files without a backup folder" }
+    if ($s.mode -ceq 'existing' -and $null -ne $s.backup -and -not $kept.Count) { Refuse "$StateName field backup: set in mode existing without preserved files" }
     $added = Str-Array $s.mods_txt_added 'mods_txt_added'
     foreach ($a in $added) { if ($a -cnotmatch '^[A-Za-z0-9_-]+ : 1\z') { Refuse "$StateName field mods_txt_added: '$a' is not ""<Name> : 1""" } }
-    [pscustomobject]@{ base = $s.base; mode = $s.mode; backup = $s.backup; backup_items = $items; files = $files; mods_txt_added = $added }
+    if ($null -ne $s.mods_txt_sha256 -and ($s.mods_txt_sha256 -isnot [string] -or $s.mods_txt_sha256 -cnotmatch $Sha256Rx)) { Refuse "$StateName field mods_txt_sha256: not 64 lowercase hex digits or null" }
+    [pscustomobject]@{ base = $s.base; mode = $s.mode; backup = $s.backup; backup_items = $items; files = $files; preserved = $kept
+        mods_txt_added = $added; mods_txt_sha256 = $s.mods_txt_sha256 }
 }
 function Write-State([string] $path, $st) {
     $o = [ordered]@{
         schema = 1; base = $st.base; mode = $st.mode; backup = $st.backup
-        backup_items = [string[]]@($st.backup_items); files = [string[]]@($st.files); mods_txt_added = [string[]]@($st.mods_txt_added)
+        backup_items = [string[]]@($st.backup_items); files = [string[]]@($st.files); preserved = [string[]]@($st.preserved)
+        mods_txt_added = [string[]]@($st.mods_txt_added); mods_txt_sha256 = $st.mods_txt_sha256
     }
     $json = ConvertTo-Json -InputObject $o -Depth 5
     [IO.File]::WriteAllText($path, $json + "`r`n", (New-Object Text.UTF8Encoding($false)))
@@ -313,6 +362,40 @@ function Remove-Tree([string] $path) {
         $item.Attributes = [IO.FileAttributes]::Normal
         [IO.File]::Delete($path)
     }
+}
+# Full paths of the files under $path (or $path itself when it is a file), never following links: a link is
+# listed as one item, like a file.
+function Files-Under([string] $path, $out) {
+    $item = Get-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
+    if (-not $item) { return }
+    if (-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { $out.Add($item.FullName); return }
+    foreach ($c in @(Get-ChildItem -LiteralPath $path -Force)) { Files-Under $c.FullName $out }
+}
+# The game-relative path ("NuclearNightmare/...") of a full path under the game folder, or $null when it is not
+# a safe path under NuclearNightmare/.
+function Rel-Of([string] $full) {
+    $root = $script:game.TrimEnd('\') + '\'
+    if (-not $full.StartsWith($root, $Ci)) { return $null }
+    $rel = $full.Substring($root.Length).Replace('\', '/')
+    if (-not (Is-SafeRel $rel) -or -not $rel.StartsWith('NuclearNightmare/', $Ci)) { return $null }
+    'NuclearNightmare/' + $rel.Substring('NuclearNightmare/'.Length)
+}
+# Moves a file or link to $dst, creating its folder.
+function Move-To([string] $src, [string] $dst) {
+    $null = [IO.Directory]::CreateDirectory((Split-Path -LiteralPath $dst))
+    Move-Item -LiteralPath $src -Destination $dst
+}
+# The first free <game>\<prefix>-<yyyy-MM-dd>[-<n>] name.
+function Free-Name([string] $prefix) {
+    $date = (Get-Date).ToString('yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture)
+    $name = "$prefix-$date"
+    for ($n = 2; Test-Path -LiteralPath (Join-Path $script:game $name); $n++) { $name = "$prefix-$date-$n" }
+    $name
+}
+function Path-Set([string[]] $paths) {
+    $set = New-Object Collections.Generic.HashSet[string] ([StringComparer]::OrdinalIgnoreCase)
+    foreach ($x in @($paths)) { if ($null -ne $x) { $null = $set.Add($x) } }
+    , $set
 }
 # Removes empty folders from $dir up to (not including) $stop.
 function Remove-EmptyUp([string] $dir, [string] $stop) {
@@ -464,11 +547,14 @@ function Check-Ue4ss {
         elseif (Test-Path -LiteralPath $op) { $c.Add("conflict: $Win64Rel/$o sha256 none version unknown: UE4SS files directly in Win64 (an older UE4SS layout)") }
     }
     $mode = if ($c.Count) { 'replaced' } elseif ($pinned) { 'existing' } else { 'fresh' }
-    @{ Mode = $mode; Conflicts = $c }
+    # Switched off: the pinned UE4SS is there but nothing loads it (no dwmapi.dll, e.g. renamed to dwmapi.dll.off).
+    $off = $mode -ceq 'existing' -and -not (Test-Path -LiteralPath $dw)
+    @{ Mode = $mode; Conflicts = $c; SwitchedOff = $off }
 }
 
-function Ask-Accept([string] $question) {
-    if ($Yes) { Report 'answer: yes (-Yes)'; return $true }
+# Asks a y/N question: one stdin line when stdin is redirected, else a prompt. -Yes answers it unless -NoYes.
+function Ask-Accept([string] $question, [switch] $NoYes) {
+    if ($Yes -and -not $NoYes) { Report 'answer: yes (-Yes)'; return $true }
     $answer = $null
     try {
         if ([Console]::IsInputRedirected) { $answer = [Console]::In.ReadLine() }
@@ -481,6 +567,7 @@ function Ask-Accept([string] $question) {
 
 # --- install -------------------------------------------------------------------------------------------
 function Install {
+    $on = Ue4ssOn-Answer
     Check-Game
     $pk = Load-Pack
     $mods = Load-Mods
@@ -493,20 +580,26 @@ function Install {
     Report "game: $($script:game)"
     Report "pack: nn-base $($pk.Base) (Nucleus $($pk.Nucleus)) from $($pk.Path)"
 
-    $backup = $null; $items = @()
+    $backup = $null; $items = @(); $oldModsTxt = $null
     if ($mode -ceq 'replaced') {
-        if ($prior -and $prior.backup) { Refuse "an earlier install's UE4SS backup $($prior.backup) is still recorded in $StateName; run -Uninstall first" }
+        if ($prior -and $prior.backup) { Refuse "an earlier install's backup $($prior.backup) is still recorded in $StateName; run -Uninstall first" }
         foreach ($l in $chk.Conflicts) { Report $l }
-        $date = (Get-Date).ToString('yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture)
-        $backup = "ue4ss-backup-$date"
-        for ($n = 2; Test-Path -LiteralPath (Join-Path $script:game $backup); $n++) { $backup = "ue4ss-backup-$date-$n" }
+        $backup = Free-Name 'ue4ss-backup'
         $items = @(foreach ($n in $BackupItemNames) {
                 $it = Get-Item -LiteralPath (Join-Path $W $n) -Force -ErrorAction SilentlyContinue
                 if ($it) { $it.Name }
             })
+        if ($items -contains 'ue4ss' -and (Test-Path -LiteralPath (Join-Path $W 'ue4ss\Mods\mods.txt') -PathType Leaf)) { $oldModsTxt = "$backup\ue4ss\Mods\mods.txt" }
+        elseif ($items -contains 'Mods' -and (Test-Path -LiteralPath (Join-Path $W 'Mods\mods.txt') -PathType Leaf)) { $oldModsTxt = "$backup\Mods\mods.txt" }
         Report "why: the catalog's C++ mods (Nucleus first) are built against UE4SS $PinnedUe4ss and need exactly that build"
         Report "offer: move $(($items | ForEach-Object { "Win64\$_" }) -join ', ') into $(Join-Path $script:game $backup)\ (put back by -Uninstall), then install the pinned UE4SS"
         if (-not (Ask-Accept 'Back up and replace? [y/N]')) { Report 'declined: nothing was changed'; exit 2 }
+    }
+    $turnOn = $true
+    if ($chk.SwitchedOff) {
+        Report 'ue4ss: the pinned UE4SS is installed but switched off (no Win64\dwmapi.dll)'
+        if ($null -ne $on) { $turnOn = $on; Report "answer: $(if ($on) { 'yes' } else { 'no' }) (-Ue4ssOn $Ue4ssOn)" }
+        else { $turnOn = Ask-Accept 'Turn UE4SS back on? [y/N]' -NoYes }
     }
 
     # Plan every write in memory first.
@@ -521,9 +614,14 @@ function Install {
         $missing = 0
         foreach ($k in @($pk.Files.Keys)) {
             if ($nucleusFiles -contains $k -or -not $k.StartsWith("$Win64Rel/", $Ci)) { continue }
+            if (-not $turnOn -and $k -ieq "$Win64Rel/dwmapi.dll") { continue }
             if (-not (Test-Path -LiteralPath (Game-Path $k))) { $writes[$k] = $pk.Files[$k]; $missing++ }
         }
-        $notes.Add("ue4ss: kept the installed pinned UE4SS $PinnedUe4ss (settings, stock mods and mods.txt kept; $missing missing files added)")
+        $notes.Add("ue4ss: kept the installed pinned UE4SS $PinnedUe4ss (settings, stock mods and mods.txt kept; $(Count-Of $missing 'missing file') added)")
+        if ($chk.SwitchedOff) {
+            if ($turnOn) { $notes.Add('ue4ss: turned back on (wrote the pack''s Win64\dwmapi.dll)') }
+            else { $notes.Add('ue4ss: left off; the game starts without mods until Win64\dwmapi.dll is back') }
+        }
         $have = $null
         $nj = Game-Path "$NucleusRel/mod.json"
         if (Test-Path -LiteralPath $nj -PathType Leaf) {
@@ -545,8 +643,10 @@ function Install {
         if ($m.Name) { $clear.Add("$ModsRel/$($m.Name)"); $names.Add($m.Name) }
         foreach ($k in @($m.Files.Keys)) { $writes[$k] = $m.Files[$k] }
         $label = if ($m.Name) { $m.Name } else { 'paks only' }
-        $notes.Add("mod: $($m.Zip) ($label, $($m.Files.Count) files)")
+        $notes.Add("mod: $($m.Zip) ($label, $(Count-Of $m.Files.Count 'file'))")
     }
+    # Recorded files: what this run writes, except an existing mods.txt it only edits (that one is handled by
+    # mods_txt_added / mods_txt_sha256 and, the first time, a backup copy).
     $recorded = [string[]]@($writes.Keys)
     $modsPath = Game-Path $ModsTxtRel
     $modsBefore = if ($writes.Contains($ModsTxtRel)) { $writes[$ModsTxtRel] } elseif (Test-Path -LiteralPath $modsPath -PathType Leaf) { [IO.File]::ReadAllBytes($modsPath) } else { $pk.Files[$ModsTxtRel] }
@@ -554,17 +654,69 @@ function Install {
     $modsChanged = $writes.Contains($ModsTxtRel) -or -not (Same-Bytes $edit.Bytes $modsBefore)
     if ($modsChanged) { $writes[$ModsTxtRel] = $edit.Bytes }
 
-    # State before the first change, so -Uninstall can undo an interrupted install. backup_items grows with
-    # each move, so the state never names an item the backup folder doesn't hold.
-    if ($backup) { $bk = Join-Path $script:game $backup; $null = [IO.Directory]::CreateDirectory($bk) }
-    $st = [pscustomobject]@{ base = $pk.Base; mode = $mode; backup = $backup; backup_items = [string[]]@()
-        files = (Union @() $recorded); mods_txt_added = (Union @() $edit.Added.ToArray()) }
-    if ($prior) {
-        if ($mode -ceq 'existing') { $st.mode = $prior.mode; $st.backup = $prior.backup; $st.backup_items = $prior.backup_items }
-        elseif ($mode -ceq 'fresh' -and $prior.backup) { $st.mode = 'replaced'; $st.backup = $prior.backup; $st.backup_items = $prior.backup_items }
-        $st.files = Union $prior.files $recorded
-        $st.mods_txt_added = Union $prior.mods_txt_added $edit.Added.ToArray()
+    # Player files: every existing file at a write target or in a folder to be emptied that no earlier install
+    # recorded is moved into the backup at its game-relative path first. Files inside the replaced-mode backup
+    # items move with them; the mods.txt an earlier run already backed up is ours to edit again.
+    $priorFiles = Path-Set $(if ($prior) { $prior.files } else { @() })
+    $priorKept = Path-Set $(if ($prior) { $prior.preserved } else { @() })
+    $targets = New-Object Collections.Generic.List[string]
+    foreach ($k in @($writes.Keys)) { $targets.Add($k) }
+    foreach ($d in $clear) {
+        $found = New-Object Collections.Generic.List[string]
+        Files-Under (Game-Path $d) $found
+        foreach ($f in $found) {
+            $r = Rel-Of $f
+            if (-not $r) { Refuse "can't back up $f before replacing its folder: not a safe path under NuclearNightmare\" }
+            $targets.Add($r)
+        }
     }
+    $preserve = New-Object Collections.Generic.List[string]
+    $seen = Path-Set @()
+    foreach ($r in $targets) {
+        if (-not $seen.Add($r) -or $priorFiles.Contains($r)) { continue }
+        if ($r -ieq $ModsTxtRel -and $priorKept.Contains($r)) { continue }
+        $inItem = $false
+        foreach ($i in $items) { $ir = "$Win64Rel/$i"; if ($r -ieq $ir -or $r.StartsWith("$ir/", $Ci)) { $inItem = $true } }
+        if ($inItem) { continue }
+        $it = Get-Item -LiteralPath (Game-Path $r) -Force -ErrorAction SilentlyContinue
+        if (-not $it) { continue }
+        if ($it.PSIsContainer -and ($it.Attributes -band [IO.FileAttributes]::ReparsePoint) -eq 0) { Refuse "$(Win $r) is a folder where the installer writes a file; move it away first" }
+        $preserve.Add($r)
+    }
+    $pa = $preserve.ToArray(); [Array]::Sort($pa, [StringComparer]::Ordinal)
+    $bkName = if ($backup) { $backup } elseif ($prior -and $prior.backup) { $prior.backup } elseif ($pa.Count) { Free-Name 'ue4ss-backup' } else { $null }
+    $bk = if ($bkName) { Join-Path $script:game $bkName } else { $null }
+    foreach ($r in $pa) {
+        if (Test-Path -LiteralPath (Join-Path $bk (Win $r))) { Refuse "$(Win $r) can't be backed up: $bkName\$(Win $r) already exists; move one of them away first" }
+    }
+    $preserveSet = Path-Set $pa
+
+    # State before the first change, so -Uninstall can undo an interrupted install. backup_items and preserved
+    # grow with each move, so the state never names an item the backup folder doesn't hold; a preserved write
+    # target is recorded only once the player's file is in the backup.
+    if ($backup) { $null = [IO.Directory]::CreateDirectory($bk) }
+    $recordedNow = [string[]]@($recorded | Where-Object { -not $preserveSet.Contains($_) })
+    $st = [pscustomobject]@{ base = $pk.Base; mode = $mode; backup = $backup; backup_items = [string[]]@()
+        files = (Union @() $recordedNow); preserved = [string[]]@(); mods_txt_added = (Union @() $edit.Added.ToArray()); mods_txt_sha256 = $null }
+    if ($prior) {
+        if ($mode -ceq 'existing') { $st.mode = $prior.mode; $st.backup_items = $prior.backup_items }
+        elseif ($mode -ceq 'fresh' -and $prior.mode -ceq 'replaced') { $st.mode = 'replaced'; $st.backup_items = $prior.backup_items }
+        if ($prior.backup) { $st.backup = $prior.backup }
+        $st.files = Union $prior.files $recordedNow
+        $st.preserved = Union $prior.preserved @()
+        $st.mods_txt_added = Union $prior.mods_txt_added $edit.Added.ToArray()
+        $st.mods_txt_sha256 = $prior.mods_txt_sha256
+    }
+    # mods_txt_sha256: the planned mods.txt bytes, set before the first change so an interrupted install doesn't
+    # look like a later edit. Once a backed-up original mods.txt was changed by someone else since our last write
+    # (or the hash was already dropped for that), it stays null: the uninstall then only removes the added lines.
+    $shaDead = $false
+    if ($priorKept.Contains($ModsTxtRel)) {
+        $cur = if (Test-Path -LiteralPath $modsPath -PathType Leaf) { Sha-File $modsPath } else { $null }
+        $shaDead = $null -eq $prior.mods_txt_sha256 -or $cur -cne $prior.mods_txt_sha256
+    }
+    if ($shaDead) { $st.mods_txt_sha256 = $null }
+    elseif ($writes.Contains($ModsTxtRel)) { $st.mods_txt_sha256 = Sha-Bytes ([byte[]]$writes[$ModsTxtRel]) }
     Write-State $statePath $st
 
     if ($backup) {
@@ -575,6 +727,16 @@ function Install {
             Report "backup: moved Win64\$i to $backup\$i"
         }
     }
+    foreach ($r in $pa) {
+        $dst = Join-Path $bk (Win $r)
+        # A failed move (e.g. the file is in use) leaves no empty folders in a backup the state doesn't name.
+        try { Move-To (Game-Path $r) $dst } catch { Remove-EmptyUp (Split-Path -LiteralPath $dst) $script:game; throw }
+        $st.backup = $bkName
+        $st.preserved = Union $st.preserved @($r)
+        if ($recorded -contains $r) { $st.files = Union $st.files @($r) }
+        Write-State $statePath $st
+        Report "backup: moved $(Win $r) to $bkName\$(Win $r)"
+    }
     foreach ($d in $clear) { Remove-Tree (Game-Path $d) }
     foreach ($k in @($writes.Keys)) {
         $dst = Game-Path $k
@@ -584,9 +746,15 @@ function Install {
     Write-State $statePath $st
 
     Report "mode: $mode$(if ($st.mode -cne $mode) { " (recorded as $($st.mode) by an earlier install)" })"
-    Report "installed: $($recorded.Count) files"
+    Report "installed: $(Count-Of $recorded.Count 'file')"
+    if ($pa.Count) { Report "backup: $(Count-Of $pa.Count 'file') not installed by this script moved into $bk\ (put back by -Uninstall)" }
     foreach ($l in $notes) { Report $l }
-    foreach ($l in $edit.Reports) { Report $l }
+    if ($mode -cne 'existing') {
+        Report "mods.txt: installed the pack's mods.txt$(if ($oldModsTxt) { " (the old one is in $oldModsTxt)" })"
+        foreach ($l in $edit.Reports) { if ($l -cne 'mods.txt: unchanged') { Report $l } }
+    } else {
+        foreach ($l in $edit.Reports) { Report $l }
+    }
     Report "state: $statePath"
     Report "done: base pack $($pk.Base) installed in $($script:game)"
 }
@@ -594,69 +762,164 @@ function Install {
 # --- uninstall -----------------------------------------------------------------------------------------
 function Uninstall {
     if (@($Mod | Where-Object { $_ }).Count) { Refuse '-Mod can not be used with -Uninstall' }
+    if ($Ue4ssOnGiven) { $null = Ue4ssOn-Answer; Refuse '-Ue4ssOn can not be used with -Uninstall' }
     Check-Game
     $statePath = Join-Path $script:game $StateName
     if (-not (Test-Path -LiteralPath $statePath -PathType Leaf)) { Refuse "no $StateName in $($script:game): nothing installed by this script to remove" }
     $st = Read-State $statePath
     $W = Game-Path $Win64Rel
+    $existing = $st.mode -ceq 'existing'
     Report "game: $($script:game)"
     Report "mode: $($st.mode)"
-    $removed = 0
-    if ($st.mode -cne 'existing') {
-        $bk = $null
-        if ($st.backup) {
-            $bk = Join-Path $script:game $st.backup
-            if (-not (Test-Path -LiteralPath $bk -PathType Container)) { Refuse "the recorded UE4SS backup folder is missing: $bk" }
-        }
-        # Only the pinned build is ours to delete: a foreign dwmapi.dll / UE4SS.dll (not yet moved by an
-        # interrupted install, or already put back by an interrupted uninstall) stays.
-        $keep = @()
-        $dwp = Join-Path $W 'dwmapi.dll'; $uep = Join-Path $W 'ue4ss\UE4SS.dll'
+    $bkName = $st.backup
+    $bk = $null
+    if ($bkName) {
+        $bk = Join-Path $script:game $bkName
+        if (-not (Test-Path -LiteralPath $bk -PathType Container)) { Refuse "the recorded backup folder is missing: $bk" }
+    }
+    # Only the pinned build is ours to delete: a foreign dwmapi.dll / UE4SS.dll (not yet moved by an
+    # interrupted install, or already put back by an interrupted uninstall) stays, and so does a file named ue4ss.
+    $keep = @()
+    $dwp = Join-Path $W 'dwmapi.dll'; $uer = Join-Path $W 'ue4ss'; $uep = Join-Path $uer 'UE4SS.dll'
+    if (-not $existing) {
         if ((Test-Path -LiteralPath $dwp -PathType Leaf) -and (Sha-File $dwp) -cne $PinnedDwmapi) { $keep += 'dwmapi.dll' }
-        if ((Test-Path -LiteralPath $uep -PathType Leaf) -and (Sha-File $uep) -cne $PinnedUe4ssDll) { $keep += 'ue4ss' }
-        if ($bk) {
-            foreach ($i in $st.backup_items) {
-                if (-not (Test-Path -LiteralPath (Join-Path $bk $i))) { Refuse "the backup folder $($st.backup) lacks $i" }
-                if ((($i -ine 'dwmapi.dll' -and $i -ine 'ue4ss') -or $keep -contains $i) -and (Test-Path -LiteralPath (Join-Path $W $i))) { Refuse "Win64\$i exists, so the backup's $i can't be put back; move it away first" }
+        if (Test-Path -LiteralPath $uer -PathType Leaf) { $keep += 'ue4ss' }
+        elseif ((Test-Path -LiteralPath $uep -PathType Leaf) -and (Sha-File $uep) -cne $PinnedUe4ssDll) { $keep += 'ue4ss' }
+    }
+    # The recorded files this run deletes.
+    $gone = Path-Set @()
+    foreach ($f in $st.files) {
+        if ($f -ieq "$Win64Rel/dwmapi.dll" -and $keep -contains 'dwmapi.dll') { continue }
+        if ($f.StartsWith("$Win64Rel/ue4ss/", $Ci) -and $keep -contains 'ue4ss') { continue }
+        $null = $gone.Add($f)
+    }
+
+    # Pre-checks: nothing changes unless every backup item and preserved file can go back.
+    if (-not $existing -and $bk) {
+        foreach ($i in $st.backup_items) {
+            if (-not (Test-Path -LiteralPath (Join-Path $bk $i))) { Refuse "the backup folder $bkName lacks $i" }
+            if ((($i -ine 'dwmapi.dll' -and $i -ine 'ue4ss') -or $keep -contains $i) -and (Test-Path -LiteralPath (Join-Path $W $i))) { Refuse "Win64\$i exists, so the backup's $i can't be put back; move it away first" }
+        }
+    }
+    foreach ($r in $st.preserved) {
+        if (-not (Test-Path -LiteralPath (Join-Path $bk (Win $r)))) { Refuse "the backup folder $bkName lacks $(Win $r)" }
+        if (-not (Test-Path -LiteralPath (Game-Path $r))) { continue }
+        if ($gone.Contains($r) -or ($existing -and $r -ieq $ModsTxtRel)) { continue }
+        Refuse "$(Win $r) exists and was not installed by this script, so the backup's $(Win $r) can't be put back; move it away first"
+    }
+
+    $modsKept = $false
+    $lo = $null; $loPath = $null
+    if (-not $existing) {
+        if (Test-Path -LiteralPath $dwp) {
+            if ($keep -contains 'dwmapi.dll') { Report 'kept: Win64\dwmapi.dll (not the pinned UE4SS build)' }
+            else { Remove-Tree $dwp; Report "removed: $(Win "$Win64Rel/dwmapi.dll")" }
+        }
+        if (Test-Path -LiteralPath $uer) {
+            $ueItem = Get-Item -LiteralPath $uer -Force
+            if ($keep -contains 'ue4ss') { Report "kept: Win64\ue4ss (not the pinned UE4SS build)" }
+            elseif (($ueItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { Remove-Tree $uer; Report "removed: $(Win "$Win64Rel/ue4ss") (a link; its target is untouched)" }
+            else {
+                $n = 0
+                foreach ($f in $st.files) {
+                    if (-not $f.StartsWith("$Win64Rel/ue4ss/", $Ci)) { continue }
+                    $p = Game-Path $f
+                    if (Test-Path -LiteralPath $p -PathType Leaf) { Remove-Tree $p; $n++ }
+                }
+                Report "removed: $(Count-Of $n 'recorded file') in Win64\ue4ss\"
+                # Everything else under ue4ss\ (mods, settings and logs added later) goes to the leftovers folder.
+                $left = New-Object Collections.Generic.List[string]
+                Files-Under $uer $left
+                if ($left.Count) {
+                    $lo = Free-Name 'ue4ss-leftovers'
+                    $loPath = Join-Path $script:game $lo
+                    $tops = New-Object Collections.Generic.List[string]
+                    foreach ($f in $left) {
+                        $sub = $f.Substring($uer.Length + 1)
+                        Move-To $f (Join-Path $loPath $sub)
+                        $segs = $sub.Split('\')
+                        $top = if ($segs[0] -ieq 'Mods' -and $segs.Count -gt 2) { "Mods\$($segs[1])\" } elseif ($segs[0] -ieq 'Mods' -and $segs.Count -eq 2) { "Mods\$($segs[1])" } elseif ($segs.Count -gt 1) { "$($segs[0])\" } else { $segs[0] }
+                        if (-not ($tops | Where-Object { $_ -ieq $top })) { $tops.Add($top) }
+                    }
+                    Report "leftovers: $(Count-Of $left.Count 'file') in Win64\ue4ss\ not installed by this script moved to $loPath\"
+                    foreach ($t in $tops) { Report "leftovers: moved Win64\ue4ss\$t to $lo\$t" }
+                }
+                Remove-Tree $uer
+                Report "removed: $(Win "$Win64Rel/ue4ss")"
             }
         }
-        foreach ($n in 'dwmapi.dll', 'ue4ss') {
-            $p = Join-Path $W $n
-            if (-not (Test-Path -LiteralPath $p)) { continue }
-            if ($keep -contains $n) { Report "kept: Win64\$n (not the pinned UE4SS build)"; continue }
-            Remove-Tree $p; Report "removed: $($p.Substring($script:game.TrimEnd('\').Length + 1))"
-        }
+        $removed = 0
         foreach ($f in $st.files) {
             if ($f.StartsWith("$Win64Rel/ue4ss/", $Ci) -or $f -ieq "$Win64Rel/dwmapi.dll") { continue }
             $p = Game-Path $f
             if (Test-Path -LiteralPath $p -PathType Leaf) { Remove-Tree $p; $removed++ }
         }
-        Report "removed: $removed other recorded files"
+        Report "removed: $(Count-Of $removed 'other recorded file')"
         if ($bk) {
             foreach ($i in @($st.backup_items)) {
                 Move-Item -LiteralPath (Join-Path $bk $i) -Destination (Join-Path $W $i)
                 $st.backup_items = [string[]]@($st.backup_items | Where-Object { $_ -cne $i })
                 Write-State $statePath $st
-                Report "restored: $($st.backup)\$i to Win64\$i"
+                Report "restored: $bkName\$i to Win64\$i"
             }
-            if (@(Get-ChildItem -LiteralPath $bk -Force).Count) { Report "kept: $($st.backup)\ (not empty)" }
-            else { [IO.Directory]::Delete($bk, $false); Report "removed: $($st.backup)\" }
         }
     } else {
+        $removed = 0
         $stop = Game-Path "$Win64Rel/ue4ss"
         foreach ($f in $st.files) {
             $p = Game-Path $f
             if (Test-Path -LiteralPath $p -PathType Leaf) { Remove-Tree $p; $removed++ }
             if ($f.StartsWith("$Win64Rel/ue4ss/", $Ci)) { Remove-EmptyUp (Split-Path -LiteralPath $p) $stop }
         }
-        Report "removed: $removed recorded files"
+        Report "removed: $(Count-Of $removed 'recorded file')"
         $mp = Game-Path $ModsTxtRel
-        if ($st.mods_txt_added.Count -and (Test-Path -LiteralPath $mp -PathType Leaf)) {
+        $hasOrig = @($st.preserved | Where-Object { $_ -ieq $ModsTxtRel }).Count -gt 0
+        $restoreMods = $false
+        if ($hasOrig) {
+            $cur = if (Test-Path -LiteralPath $mp -PathType Leaf) { Sha-File $mp } else { $null }
+            if ($null -eq $cur -or ($st.mods_txt_sha256 -and $cur -ceq $st.mods_txt_sha256)) { $restoreMods = $true }
+            else { $modsKept = $true }
+        }
+        if (-not $restoreMods -and $st.mods_txt_added.Count -and (Test-Path -LiteralPath $mp -PathType Leaf)) {
             $before = [IO.File]::ReadAllBytes($mp)
             $r = Remove-ModsLines $before $st.mods_txt_added
             if (-not (Same-Bytes $r.Bytes $before)) { [IO.File]::WriteAllBytes($mp, $r.Bytes) }
             if ($r.Removed.Count) { foreach ($l in $r.Removed) { Report "mods.txt: removed ""$l""" } } else { Report 'mods.txt: unchanged' }
         }
+    }
+    # Every preserved file goes back to its path (the edited mods.txt or a recorded file there is ours).
+    # fresh/replaced: ue4ss\ is gone (or is a restored backup item), so a preserved file from under it goes to the
+    # leftovers folder, at its path relative to ue4ss\, instead of recreating a partial ue4ss\.
+    $ueRel = "$Win64Rel/ue4ss/"
+    foreach ($r in @($st.preserved)) {
+        if ($modsKept -and $r -ieq $ModsTxtRel) { continue }
+        $src = Join-Path $bk (Win $r); $dst = Game-Path $r
+        if (-not $existing -and $keep -notcontains 'ue4ss' -and $r.StartsWith($ueRel, $Ci)) {
+            if (-not $lo) { $lo = Free-Name 'ue4ss-leftovers'; $loPath = Join-Path $script:game $lo }
+            $sub = Win $r.Substring($ueRel.Length)
+            Move-To $src (Join-Path $loPath $sub)
+            Remove-EmptyUp (Split-Path -LiteralPath $src) $bk
+            $st.preserved = [string[]]@($st.preserved | Where-Object { $_ -ine $r })
+            $st.files = [string[]]@($st.files | Where-Object { $_ -ine $r })
+            Write-State $statePath $st
+            Report "leftovers: moved $bkName\$(Win $r) to $lo\$sub (ue4ss\ is removed, so it can't go back to $(Win $r))"
+            continue
+        }
+        if (Test-Path -LiteralPath $dst) { Remove-Tree $dst }
+        Move-To $src $dst
+        Remove-EmptyUp (Split-Path -LiteralPath $src) $bk
+        $st.preserved = [string[]]@($st.preserved | Where-Object { $_ -ine $r })
+        $st.files = [string[]]@($st.files | Where-Object { $_ -ine $r })
+        if ($existing -and -not $st.preserved.Count) { $st.backup = $null }
+        Write-State $statePath $st
+        Report "restored: $bkName\$(Win $r) to $(Win $r)"
+    }
+    if ($modsKept) {
+        Report "kept: $bkName\$(Win $ModsTxtRel) (your mods.txt from before the install: mods.txt was changed since, so only the added lines were removed)"
+    }
+    if ($bk) {
+        if (@(Get-ChildItem -LiteralPath $bk -Force).Count) { Report "kept: $bkName\ (not empty)" }
+        else { [IO.Directory]::Delete($bk, $false); Report "removed: $bkName\" }
     }
     Remove-EmptyUp (Game-Path $LogicModsRel) (Game-Path 'NuclearNightmare/Content/Paks')
     [IO.File]::Delete($statePath)

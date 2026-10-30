@@ -42,6 +42,13 @@ NuclearNightmare\Binaries\Win64\ folder:
 - This exact UE4SS build already there: it keeps it, with your settings,
   stock mods and mods.txt, adds only missing UE4SS files, and installs or
   updates Nucleus (a newer Nucleus is kept).
+- This exact UE4SS build there but switched off (no dwmapi.dll, for example
+  renamed to dwmapi.dll.off): it asks "Turn UE4SS back on? [y/N]". y puts
+  this pack's dwmapi.dll back; anything else leaves UE4SS off, installs the
+  rest and says so (the game then starts without mods until dwmapi.dll is
+  back). To answer without being asked, add -Ue4ssOn true or
+  -Ue4ssOn false; -Yes does not answer this question. Any other -Ue4ssOn
+  value is refused, also when UE4SS isn't switched off.
 - Anything else (another UE4SS build, another dwmapi.dll, a ue4ss\ folder
   without UE4SS.dll, or UE4SS files lying directly in Win64\): it stops and
   prints a "conflict:" line for each, with its SHA-256 and version. The
@@ -54,7 +61,18 @@ When this exact UE4SS was already there, it edits ue4ss\Mods\mods.txt
 instead of replacing it: "Nucleus : 1" becomes the first line and your own
 lines stay. Otherwise it writes this pack's mods.txt; after a back-up-and-
 replace, your old mods.txt (with your old mod lines) is in the backup folder
-under ue4ss\Mods\. Every change is printed. It records what it installed in
+under ue4ss\Mods\, and the installer says so.
+
+It never overwrites or deletes a file it didn't install. Before it writes
+over a file that is already there (a pak with the same name, an older or
+unknown Nucleus, a mod folder you install again with -Mod, the mods.txt it
+edits), it moves your file into the backup folder ue4ss-backup-<date>\, at
+the same path under NuclearNightmare\, and prints a "backup: moved" line
+for it. The backup folder is made only when something is moved; a later run
+uses the same one. Files an earlier run of the installer wrote are simply
+replaced.
+
+Every change is printed. It records what it installed in
 nn-mods-install.json, next to NuclearNightmare\; leave that file there, the
 uninstall needs it. The last line says done (exit code 0), "refused:
 <reason>" (exit code 1) or "declined: nothing was changed" (exit code 2).
@@ -71,7 +89,7 @@ PowerShell or a Command Prompt in that folder:
 
     .\Install-NNMods.exe -GameDir "<game folder>"
 
-(-Mod, -Yes and -Uninstall work as below.) Kept anywhere else, it needs
+(-Mod, -Yes, -Ue4ssOn and -Uninstall work as below.) Kept anywhere else, it needs
 -Pack "<path to the nn-base zip or the extracted folder>". Don't double-click
 it: without -GameDir its window closes at once; run it from PowerShell or a
 Command Prompt in the folder, as shown.
@@ -107,10 +125,30 @@ Close the game and run:
 
     powershell -ExecutionPolicy Bypass -File .\Install-NNMods.ps1 -GameDir "<game folder>" -Uninstall
 
-It removes what nn-mods-install.json records and moves a backup made by the
-install back into NuclearNightmare\Binaries\Win64\. If the installer found
-no UE4SS or replaced one, the whole ue4ss\ folder goes, including mods
-installed into it later and UE4SS's own files such as UE4SS.log.
+It removes what nn-mods-install.json records and puts everything in the
+backup folder back where it was: a UE4SS it replaced goes back into
+NuclearNightmare\Binaries\Win64\, and every file it moved aside goes back to
+its path. Then the empty backup folder is removed. Before it changes
+anything it checks that each backed-up file is still in the backup and that
+nothing else now sits at its place; otherwise it stops and names the file.
+
+If the installer found no UE4SS or replaced one, it removes the ue4ss\
+folder. Anything in it that the installer didn't write (mods you added
+later, UE4SS.log and other files UE4SS made) is not deleted: it is moved
+into ue4ss-leftovers-<date>\ next to NuclearNightmare\, and each moved item
+is printed. Files the installer wrote are removed even if you changed them
+(for example UE4SS-settings.ini); copy such a file aside first if you want
+to keep your changes.
+
+If the installer found this exact UE4SS already there, it removes only what
+it installed: files you added under ue4ss\ later stay where they are.
+
+If the installer only edited your mods.txt, it puts your original mods.txt
+back when the file is unchanged since the install. If you changed it in the
+meantime, it removes only the lines the installer added and leaves your
+original in the backup folder (it says "kept:"), so the backup folder stays,
+with that original mods.txt in it. Once you are happy with your current
+mods.txt, you can delete the backup folder.
 
 
 4. Installing by hand (if you can't run the script)
