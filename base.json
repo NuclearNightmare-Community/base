@@ -5,8 +5,8 @@
   "repo": "NuclearNightmare-Community/base",
   "license": null,
   "game": {
-    "version": "V8.1.2",
-    "build": "26193463"
+    "version": "V8.2",
+    "build": "26512322"
   },
   "ue4ss": {
     "tag": "v3.0.1-1181-g83330635",
