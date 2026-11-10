@@ -35,6 +35,22 @@
   Output: one report line per action on stdout. Exit 0 when done; 1 with a last line "refused: <reason>"
   (nothing was written unless the reason says otherwise); 2 with "declined: nothing was changed".
   It never starts the game, downloads anything or touches files outside the game folder and the pack.
+
+  Guided mode: started with no arguments at all (Install-NNMods.exe double-clicked), it asks instead:
+    1. the game folder: the Nuclear Nightmare (Steam app 2909110) folder from Steam's libraryfolders.vdf and
+       appmanifest_2909110.acf (Steam's folder from HKCU\Software\Valve\Steam SteamPath, else
+       C:\Program Files (x86)\Steam), checked like -GameDir and shown for a y/N confirmation; when there is
+       none or the answer is no, a pasted path (surrounding quotes removed, checked like -GameDir, 3 tries);
+    2. when the game folder has nn-mods-install.json: i (install or update), u (uninstall) or q (quit);
+    3. the pack and mods from the folder holding the exe (the script's folder when run as the .ps1): exactly one
+       nn-base-*.zip is -Pack, and every other *.zip with a ue4ss/Mods/<Name>/mod.json (the check -Mod makes;
+       Nucleus excepted) is a -Mod; it lists them and asks "Install? (y/N)".
+  Then it installs (or uninstalls) as with those arguments; output, refusals and exit codes are the same, plus
+  the guided lines. It ends with "Press Enter to close" and waits for Enter, unless stdin is redirected. Any
+  argument turns guided mode off, so scripts and tests never wait.
+  Test hooks (environment variables, only for tools/release/tests/run-install-tests.ps1): NN_INSTALLER_TEST_STEAM
+  replaces the Steam folder (the registry and the default path are then not read); NN_INSTALLER_TEST_WAIT=1 makes
+  guided mode wait for Enter even when stdin is redirected.
 .PARAMETER GameDir
   The folder that holds NuclearNightmare\ (Steam: right-click the game > Manage > Browse local files).
 .PARAMETER Pack
@@ -72,6 +88,8 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $Ue4ssOnGiven = $PSBoundParameters.ContainsKey('Ue4ssOn')
+# Guided mode: no arguments at all (Install-NNMods.exe double-clicked). Any argument keeps the command-line mode.
+$Guided = $PSBoundParameters.Count -eq 0 -and $args.Count -eq 0
 
 # SHA-256 of the pinned UE4SS v3.0.1-1181-g83330635 files (base-pack/base.json; base-pack.ps1 checks they match).
 $PinnedDwmapi = '93b9431a5a4f32c675d269c5da1c9b3ec6f88552ec20c282ab435f411e9271fb'
@@ -428,12 +446,15 @@ function Check-Game {
     }
 }
 
+# The folder holding the installer. Install-NNMods.exe runs a temp copy of this script and names both
+# (NN_INSTALLER_EXE, NN_INSTALLER_SCRIPT): then it is the exe's folder, not the temp one.
+function Installer-Dir {
+    if ($env:NN_INSTALLER_EXE -and $env:NN_INSTALLER_SCRIPT -and $env:NN_INSTALLER_SCRIPT -eq $PSCommandPath) { return Full-Path (Split-Path -Parent $env:NN_INSTALLER_EXE) }
+    Full-Path $PSScriptRoot
+}
+
 function Load-Pack {
-    # Install-NNMods.exe runs a temp copy of this script and names both (NN_INSTALLER_EXE, NN_INSTALLER_SCRIPT):
-    # then the default pack is the exe's folder, not the temp one.
-    $p = if ($Pack) { Full-Path $Pack }
-    elseif ($env:NN_INSTALLER_EXE -and $env:NN_INSTALLER_SCRIPT -and $env:NN_INSTALLER_SCRIPT -eq $PSCommandPath) { Full-Path (Split-Path -Parent $env:NN_INSTALLER_EXE) }
-    else { Full-Path $PSScriptRoot }
+    $p = if ($Pack) { Full-Path $Pack } else { Installer-Dir }
     $files = New-Object Collections.Specialized.OrderedDictionary ([StringComparer]::OrdinalIgnoreCase)
     if (Test-Path -LiteralPath $p -PathType Container) {
         if ((Is-Under $p $script:game) -or (Is-Under $script:game $p)) { Refuse "the pack folder and the game folder are the same or one is inside the other: $p, $($script:game)" }
@@ -593,7 +614,7 @@ function Install {
         elseif ($items -contains 'Mods' -and (Test-Path -LiteralPath (Join-Path $W 'Mods\mods.txt') -PathType Leaf)) { $oldModsTxt = "$backup\Mods\mods.txt" }
         Report "why: the catalog's C++ mods (Nucleus first) are built against UE4SS $PinnedUe4ss and need exactly that build"
         Report "offer: move $(($items | ForEach-Object { "Win64\$_" }) -join ', ') into $(Join-Path $script:game $backup)\ (put back by -Uninstall), then install the pinned UE4SS"
-        if (-not (Ask-Accept 'Back up and replace? [y/N]')) { Report 'declined: nothing was changed'; exit 2 }
+        if (-not (Ask-Accept 'Back up and replace? [y/N]')) { Report 'declined: nothing was changed'; Leave 2 }
     }
     $turnOn = $true
     if ($chk.SwitchedOff) {
@@ -927,14 +948,169 @@ function Uninstall {
     Report "done: uninstalled from $($script:game)"
 }
 
+# --- guided mode (no arguments) ------------------------------------------------------------------------
+$SteamAppId = '2909110'
+
+# Guided mode only: "Press Enter to close" and wait, so a double-clicked exe's window stays open. Never waits
+# when stdin is redirected (NN_INSTALLER_TEST_WAIT=1, for tests only, waits anyway).
+function Wait-Close {
+    if (-not $Guided) { return }
+    $redirected = $true
+    try { $redirected = [Console]::IsInputRedirected } catch { }
+    if ($redirected -and $env:NN_INSTALLER_TEST_WAIT -cne '1') { return }
+    Report 'Press Enter to close'
+    try { $null = [Console]::In.ReadLine() } catch { }
+}
+function Leave([int] $c) { Wait-Close; exit $c }
+
+# One line typed for a guided-mode question; $null at the end of input. Redirected stdin: the question is printed.
+function Ask-Line([string] $question) {
+    try {
+        if ([Console]::IsInputRedirected) { Report $question; return [Console]::In.ReadLine() }
+        return Read-Host $question
+    } catch { return $null }
+}
+function Is-Yes($answer) { $a = "$answer".Trim(); $a -ieq 'y' -or $a -ieq 'yes' }
+
+# A Steam text file (at most 1 MB), or $null.
+function Read-SteamFile([string] $path) {
+    try {
+        $fi = New-Object IO.FileInfo $path
+        if (-not $fi.Exists -or $fi.Length -gt 1MB) { return $null }
+        [IO.File]::ReadAllText($path)
+    } catch { $null }
+}
+# The values of every "<key>" "<value>" pair in Steam's VDF text (\\ and \" unescaped).
+function Vdf-Values([string] $text, [string] $key) {
+    foreach ($m in [regex]::Matches($text, '"' + [regex]::Escape($key) + '"\s+"((?:[^"\\]|\\.)*)"', 'IgnoreCase')) {
+        $m.Groups[1].Value -replace '\\(.)', '$1'
+    }
+}
+function Steam-Root {
+    if ($env:NN_INSTALLER_TEST_STEAM) { return $env:NN_INSTALLER_TEST_STEAM }
+    try {
+        $v = (Get-ItemProperty -LiteralPath 'HKCU:\Software\Valve\Steam' -Name SteamPath -ErrorAction Stop).SteamPath
+        if ($v -is [string] -and $v.Trim()) { return $v.Trim() }
+    } catch { }
+    'C:\Program Files (x86)\Steam'
+}
+# The game folders Steam's library files name for app 2909110 (existing folders only, Steam's own folder first).
+function Find-SteamGame {
+    $root = Steam-Root
+    $libs = @($root)
+    foreach ($vdf in (Join-Path $root 'steamapps\libraryfolders.vdf'), (Join-Path $root 'config\libraryfolders.vdf')) {
+        $t = Read-SteamFile $vdf
+        if ($t) { $libs += @(Vdf-Values $t 'path') }
+    }
+    $seen = Path-Set @()
+    $found = New-Object Collections.Generic.List[string]
+    foreach ($lib in $libs) {
+        if (-not $lib -or $lib -notmatch '^[A-Za-z]:[\\/]') { continue }
+        try { $full = Full-Path $lib } catch { continue }
+        if (-not $seen.Add($full)) { continue }
+        $acf = Read-SteamFile (Join-Path $full "steamapps\appmanifest_$SteamAppId.acf")
+        if (-not $acf) { continue }
+        $dir = @(Vdf-Values $acf 'installdir') | Select-Object -First 1
+        if (-not $dir -or $dir -match '[\\/:*?"<>|]' -or -not $dir.Trim('. ')) { continue }
+        $g = Join-Path $full "steamapps\common\$dir"
+        if (Test-Path -LiteralPath $g -PathType Container) { $found.Add($g) }
+    }
+    , $found
+}
+# Checks a game folder exactly like -GameDir; reports why it is not usable.
+function Try-Game([string] $dir) {
+    $script:GameDir = $dir
+    try { Check-Game; return $true }
+    catch {
+        if (-not $script:refusal) { throw }
+        Report "not usable: $($script:refusal -replace '^-GameDir ', 'the path ')"
+        $script:refusal = $null
+        return $false
+    }
+}
+function Choose-Game {
+    $found = Find-SteamGame
+    if ($found.Count) {
+        $g = $found[0]
+        Report "game folder found through Steam: $g"
+        if (Try-Game $g) {
+            if (Is-Yes (Ask-Line 'Is this the game folder? (y/N)')) { Report 'answer: yes'; return }
+        }
+    } else {
+        Report "Steam doesn't list Nuclear Nightmare (app $SteamAppId) in its library files ($(Steam-Root))"
+    }
+    for ($i = 1; $i -le 3; $i++) {
+        $a = Ask-Line 'Paste the game folder, the one that holds NuclearNightmare\ (in Steam: right-click the game > Manage > Browse local files), then press Enter'
+        if ($null -eq $a) { Refuse 'no game folder given' }
+        $a = $a.Trim()
+        if ($a.Length -ge 2 -and (($a[0] -eq '"' -and $a[-1] -eq '"') -or ($a[0] -eq "'" -and $a[-1] -eq "'"))) { $a = $a.Substring(1, $a.Length - 2).Trim() }
+        if (-not $a) { Refuse 'no game folder given' }
+        if (Try-Game $a) { Report "game folder: $($script:game)"; return }
+    }
+    Refuse 'no usable game folder after 3 tries'
+}
+# 'mod' for a mod zip (a ue4ss/Mods/<Name>/mod.json entry, the check -Mod makes), else why it is skipped.
+function Mod-ZipKind([string] $path) {
+    try { $z = [IO.Compression.ZipFile]::OpenRead($path) } catch { return 'not a readable zip' }
+    try {
+        foreach ($e in $z.Entries) {
+            $n = $e.FullName
+            if (-not $n.StartsWith("$ModsRel/", $Ci)) { continue }
+            $segs = $n.Substring($ModsRel.Length + 1).Split('/')
+            if ($segs.Count -eq 2 -and $segs[1] -ieq 'mod.json') {
+                if ($segs[0] -ieq 'Nucleus') { return 'Nucleus comes with the base pack' }
+                return 'mod'
+            }
+        }
+    } finally { $z.Dispose() }
+    "not a mod zip: no $ModsRel/<Name>/mod.json"
+}
+# -Pack and -Mod from the zips next to the installer.
+function Find-Zips {
+    $dir = Installer-Dir
+    Report "zips from: $dir"
+    $zips = @(Get-ChildItem -LiteralPath $dir -File -Force | Where-Object { $_.Extension -ieq '.zip' } | Sort-Object Name)
+    $packs = @($zips | Where-Object { $_.Name -like 'nn-base-*.zip' })
+    if (-not $packs.Count) { Refuse "no nn-base-<version>.zip in $dir; put the base pack zip in the same folder as Install-NNMods.exe and start it again" }
+    if ($packs.Count -gt 1) { Refuse "more than one base pack in $dir ($(($packs | ForEach-Object { $_.Name }) -join ', ')); keep only the one to install and start it again" }
+    $script:Pack = $packs[0].FullName
+    $mods = New-Object Collections.Generic.List[string]
+    foreach ($z in $zips) {
+        if ($z.Name -like 'nn-base-*.zip') { continue }
+        $kind = Mod-ZipKind $z.FullName
+        if ($kind -ceq 'mod') { $mods.Add($z.FullName) } else { Report "skipped: $($z.Name) ($kind)" }
+    }
+    $script:Mod = [string[]]$mods.ToArray()
+}
+function Guided {
+    Report 'Nuclear Nightmare mod installer (no arguments given: guided mode)'
+    Choose-Game
+    if (Test-Path -LiteralPath (Join-Path $script:game $StateName)) {
+        Report "This game folder already has mods from this installer ($StateName)."
+        $a = "$(Ask-Line 'Type i to install or update, u to uninstall, q to quit (i/u/q)')".Trim()
+        if ($a -ieq 'u' -or $a -ieq 'uninstall') { Report 'answer: uninstall'; Uninstall; return }
+        if (-not ($a -ieq 'i' -or $a -ieq 'install')) { Report 'declined: nothing was changed'; Leave 2 }
+        Report 'answer: install'
+    }
+    Find-Zips
+    Report "will install into: $($script:game)"
+    Report "  base pack: $(Split-Path -Leaf $script:Pack)"
+    foreach ($m in $script:Mod) { Report "  mod: $(Split-Path -Leaf $m)" }
+    if (-not $script:Mod.Count) { Report '  no mod zips found, only the base pack' }
+    if (-not (Is-Yes (Ask-Line 'Install? (y/N)'))) { Report 'declined: nothing was changed'; Leave 2 }
+    Report 'answer: yes'
+    Install
+}
+
 $code = 1
 try {
     Add-Type -AssemblyName System.IO.Compression
     Add-Type -AssemblyName System.IO.Compression.FileSystem
-    if ($Uninstall) { Uninstall } else { Install }
+    if ($Guided) { Guided } elseif ($Uninstall) { Uninstall } else { Install }
     $code = 0
 } catch {
     if ($script:refusal) { Report "refused: $($script:refusal)" }
     else { Report "refused: unexpected failure: $($_.Exception.Message)" }
 }
+Wait-Close
 exit $code

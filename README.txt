@@ -84,15 +84,24 @@ Install-NNMods.exe is the same installer for those who prefer not to run a
 script: it carries this exact Install-NNMods.ps1 inside and runs it with
 Windows PowerShell, so it takes the same parameters, prints the same lines
 and returns the same exit codes. It is a separate download on the release
-page, not part of this zip. Put it into this extracted folder and run, in
-PowerShell or a Command Prompt in that folder:
+page, not part of this zip.
+
+The easy way: put Install-NNMods.exe, this zip (not extracted) and the mod
+zips into one folder and double-click Install-NNMods.exe. Started without
+arguments, it finds the game through Steam (or asks you to paste the game
+folder), lists the base pack and the mod zips it found in its folder, and
+asks before installing. When the game already has an install from it, it
+offers to install/update, uninstall or quit. It waits for Enter before its
+window closes. (Install-NNMods.ps1 run without arguments does the same with
+the zips in its own folder.)
+
+From PowerShell or a Command Prompt, with arguments, it works exactly as the
+script. Put it into this extracted folder and run, in that folder:
 
     .\Install-NNMods.exe -GameDir "<game folder>"
 
 (-Mod, -Yes, -Ue4ssOn and -Uninstall work as below.) Kept anywhere else, it needs
--Pack "<path to the nn-base zip or the extracted folder>". Don't double-click
-it: without -GameDir its window closes at once; run it from PowerShell or a
-Command Prompt in the folder, as shown.
+-Pack "<path to the nn-base zip or the extracted folder>".
 
 It is not code-signed (signing costs money), so Windows SmartScreen may say
 "Windows protected your PC": click "More info", then "Run anyway".
