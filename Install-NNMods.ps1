@@ -35,12 +35,19 @@
   Output: one report line per action on stdout. Exit 0 when done; 1 with a last line "refused: <reason>"
   (nothing was written unless the reason says otherwise); 2 with "declined: nothing was changed".
   It never starts the game, downloads anything or touches files outside the game folder and the pack.
+  The game counts as running only when a NuclearNightmare-Win64-Shipping process runs from the game folder's exe
+  (its path, case ignored), or such a process runs and the exe is in use. An exe in use with no game process is
+  another program's (right after Windows or Steam starts: Steam updating or verifying, or antivirus): it says so
+  in one line, waits up to 30 s (checking every 3 s) and goes on once the exe is free; otherwise it refuses with
+  that reason, never "the game is running".
 
   Guided mode: started with no arguments at all (Install-NNMods.exe double-clicked), it asks instead:
     1. the game folder: the Nuclear Nightmare (Steam app 2909110) folder from Steam's libraryfolders.vdf and
        appmanifest_2909110.acf (Steam's folder from HKCU\Software\Valve\Steam SteamPath, else
        C:\Program Files (x86)\Steam), checked like -GameDir and shown for a y/N confirmation; when there is
        none or the answer is no, a pasted path (surrounding quotes removed, checked like -GameDir, 3 tries);
+       when Steam's folder is in use by another program after the wait, it first asks "Try this folder again?
+       (y/N)" (up to 3 times);
     2. when the game folder has nn-mods-install.json: i (install or update), u (uninstall) or q (quit);
     3. the pack and mods from the folder holding the exe (the script's folder when run as the .ps1): exactly one
        nn-base-*.zip is -Pack, and every other *.zip with a ue4ss/Mods/<Name>/mod.json (the check -Mod makes;
@@ -50,7 +57,8 @@
   argument turns guided mode off, so scripts and tests never wait.
   Test hooks (environment variables, only for tools/release/tests/run-install-tests.ps1): NN_INSTALLER_TEST_STEAM
   replaces the Steam folder (the registry and the default path are then not read); NN_INSTALLER_TEST_WAIT=1 makes
-  guided mode wait for Enter even when stdin is redirected.
+  guided mode wait for Enter even when stdin is redirected; NN_INSTALLER_TEST_BUSY_WAIT=<0-30> shortens the wait
+  for an exe in use (seconds).
 .PARAMETER GameDir
   The folder that holds NuclearNightmare\ (Steam: right-click the game > Manage > Browse local files).
 .PARAMETER Pack
@@ -113,6 +121,7 @@ $BackupItemNames = @('dwmapi.dll', 'ue4ss') + $OldLayoutItems
 $Ci = [StringComparison]::OrdinalIgnoreCase
 
 $script:refusal = $null
+$script:busy = $false
 function Refuse([string] $message) { $script:refusal = $message; throw $message }
 function Report([string] $line) { [Console]::Out.WriteLine($line) }
 # "1 file", "2 files".
@@ -433,17 +442,62 @@ function Check-Game {
     if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) {
         Refuse "-GameDir has no NuclearNightmare\Binaries\Win64\NuclearNightmare-Win64-Shipping.exe (give the folder that holds NuclearNightmare\): $($script:game)"
     }
-    $running = @(Get-Process -Name 'NuclearNightmare-Win64-Shipping' -ErrorAction SilentlyContinue | Where-Object {
-            $p = $null; try { $p = $_.Path } catch { }
-            $p -and ([IO.Path]::GetFullPath($p)).Equals($exe, $Ci)
-        })
-    if ($running.Count) { Refuse "the game is running from $($script:game) (process $($running[0].Id)); close it first" }
-    # A process path can be spelled differently (8.3 names, links); a running exe also can't be opened for writing.
-    try { $f = [IO.File]::Open($exe, [IO.FileMode]::Open, [IO.FileAccess]::Write, [IO.FileShare]'ReadWrite, Delete'); $f.Dispose() }
+    $script:busy = $false
+    # "The game is running" comes from the process list only: a process whose exe is this one.
+    Refuse-IfRunning $exe
+    # A locked exe without such a process is another program's handle: right after Windows or Steam starts, Steam
+    # (updating or verifying) or antivirus can hold it for a while. Wait for it rather than call it the game.
+    if (-not (Exe-Locked $exe)) { return }
+    $wait = Busy-WaitSeconds
+    $step = [Math]::Min(3, $wait)
+    Report "the game's exe is in use by another program, not the game (likely Steam updating or verifying it, or antivirus scanning it); waiting up to $wait s"
+    $deadline = [DateTime]::UtcNow.AddSeconds($wait)
+    while ($step -gt 0 -and [DateTime]::UtcNow -lt $deadline) {
+        Start-Sleep -Seconds $step
+        Refuse-IfRunning $exe
+        if (-not (Exe-Locked $exe)) { Report "the game's exe is free again; going on"; return }
+    }
+    $script:busy = $true
+    Refuse "the game's files in $($script:game) are in use by another program, not by the game (likely Steam updating or verifying the game, or antivirus scanning it); wait until Steam has finished, then try again"
+}
+# Every process named like the game's exe, with its full path ($null when Windows won't tell, e.g. an elevated one).
+function Game-Processes {
+    $list = @()
+    foreach ($p in @(Get-Process -Name 'NuclearNightmare-Win64-Shipping' -ErrorAction SilentlyContinue)) {
+        $path = $null
+        try { $path = $p.Path } catch { }
+        if (-not $path) { try { $path = (Get-CimInstance Win32_Process -Filter "ProcessId=$($p.Id)" -ErrorAction Stop).ExecutablePath } catch { } }
+        $list += New-Object PSObject -Property @{ Id = $p.Id; Path = $path }
+    }
+    $list # each process on the pipeline: none when the game isn't running
+}
+# Refuses when the game runs from $exe (case-insensitive full-path compare). When the exe is also locked, a game
+# process whose path can't be read or is spelled differently (8.3 names, links) counts too: that is a game running.
+function Refuse-IfRunning([string] $exe) {
+    $procs = @(Game-Processes)
+    foreach ($p in $procs) {
+        $same = $false
+        if ($p.Path) { try { $same = ([IO.Path]::GetFullPath($p.Path)).Equals($exe, $Ci) } catch { } }
+        if ($same) { Refuse "the game is running from $($script:game) (process $($p.Id)); close it first" }
+    }
+    if ($procs.Count -and (Exe-Locked $exe)) {
+        Refuse "Nuclear Nightmare is running (process $($procs[0].Id)) and the game's exe in $($script:game) is in use; close the game first"
+    }
+}
+# $true when the exe can't be opened for writing because another handle holds it (sharing or lock violation).
+function Exe-Locked([string] $exe) {
+    try { $f = [IO.File]::Open($exe, [IO.FileMode]::Open, [IO.FileAccess]::Write, [IO.FileShare]'ReadWrite, Delete'); $f.Dispose(); return $false }
     catch {
         $e = $_.Exception; while ($e.InnerException) { $e = $e.InnerException }
-        if (($e.HResult -band 0xFFFF) -eq 32) { Refuse "the game is running from $($script:game) (its exe is in use); close it first" }
+        $c = $e.HResult -band 0xFFFF
+        return ($c -eq 32 -or $c -eq 33)
     }
+}
+# How long to wait for a locked exe: 30 s; NN_INSTALLER_TEST_BUSY_WAIT (0-30, for tests only) shortens it.
+function Busy-WaitSeconds {
+    $t = "$env:NN_INSTALLER_TEST_BUSY_WAIT"
+    if ($t -match '^[0-9]{1,2}\z' -and [int]$t -le 30) { return [int]$t }
+    30
 }
 
 # The folder holding the installer. Install-NNMods.exe runs a temp copy of this script and names both
@@ -1033,7 +1087,14 @@ function Choose-Game {
     if ($found.Count) {
         $g = $found[0]
         Report "game folder found through Steam: $g"
-        if (Try-Game $g) {
+        $ok = Try-Game $g
+        # Busy (another program holds the exe): offer to try the same folder again, up to 3 times.
+        for ($r = 1; -not $ok -and $script:busy -and $r -le 3; $r++) {
+            if (-not (Is-Yes (Ask-Line 'Try this folder again? (y/N)'))) { break }
+            Report 'answer: try again'
+            $ok = Try-Game $g
+        }
+        if ($ok) {
             if (Is-Yes (Ask-Line 'Is this the game folder? (y/N)')) { Report 'answer: yes'; return }
         }
     } else {
