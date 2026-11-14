@@ -72,6 +72,13 @@ for it. The backup folder is made only when something is moved; a later run
 uses the same one. Files an earlier run of the installer wrote are simply
 replaced.
 
+If a mod folder it installs (ue4ss\Mods\<Name>\, Nucleus included) already
+holds a different mod, one whose mod.json has another id, it stops before
+writing anything and names both mods. Answer y to replace it: the old folder
+moves to the backup folder and comes back on uninstall. Any other answer
+changes nothing (exit code 1). -Yes answers y without asking. The same mod
+in another version is simply updated.
+
 Every change is printed. It records what it installed in
 nn-mods-install.json, next to NuclearNightmare\; leave that file there, the
 uninstall needs it. The last line says done (exit code 0), "refused:
@@ -101,7 +108,7 @@ script. Put it into this extracted folder and run, in that folder:
     .\Install-NNMods.exe -GameDir "<game folder>"
 
 (-Mod, -Yes, -Ue4ssOn and -Uninstall work as below.) Kept anywhere else, it needs
--Pack "<path to the nn-base zip or the extracted folder>".
+-Pack "<path to the base zip or the extracted folder>".
 
 It is not code-signed (signing costs money), so Windows SmartScreen may say
 "Windows protected your PC": click "More info", then "Run anyway".
@@ -180,7 +187,7 @@ b. If you kept a matching UE4SS in a, first copy its
 
    Extract this zip into the folder that holds NuclearNightmare\ (not into
    NuclearNightmare\ itself). Windows' "Extract All" proposes a subfolder
-   named after the zip (nn-base-<version>); remove it from the path so the
+   named after the zip (base-<version>); remove it from the path so the
    files go directly into the folder that holds NuclearNightmare\. The zip's
    own NuclearNightmare\ folder merges into the game's, and every file lands
    in its place. Let it replace files when asked.

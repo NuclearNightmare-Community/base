@@ -21,6 +21,13 @@
   ue4ss\Mods\mods.txt and each mod's "<Name> : 1" above the comment lines before "Keybinds : 1", and records
   what it did in <game>\nn-mods-install.json.
 
+  Different mod, same folder: when the pinned UE4SS is already there and a Mods\<Name>\ it replaces (a -Mod's
+  folder, or Nucleus when it updates it) holds a mod.json with another id (ids compared ignoring case and the
+  github.com/ form; a mod.json it can't read, over 64 KiB or with an invalid id counts as another id, shown as
+  "unknown id"), it names both on "id-conflict:" lines (display name or name, and id) and asks "Replace the other
+  mod? [y/N]" (-Yes answers yes). No: "refused: ...; nothing was changed", exit 1. Yes: the folder's files that no
+  earlier install recorded move into the backup like any replaced player file. The same id is an update.
+
   It never overwrites or deletes a file it didn't write: before it writes a file or empties a folder (an older
   or unknown Nucleus, a Mods\<Name>\ replaced by -Mod, a pak at the same path, the mods.txt it edits), each
   file there that no earlier install recorded is moved into <game>\ue4ss-backup-<date>\ at its path under
@@ -50,7 +57,7 @@
        (y/N)" (up to 3 times);
     2. when the game folder has nn-mods-install.json: i (install or update), u (uninstall) or q (quit);
     3. the pack and mods from the folder holding the exe (the script's folder when run as the .ps1): exactly one
-       nn-base-*.zip is -Pack, and every other *.zip with a ue4ss/Mods/<Name>/mod.json (the check -Mod makes;
+       base-<version>.zip is -Pack, and every other *.zip with a ue4ss/Mods/<Name>/mod.json (the check -Mod makes;
        Nucleus excepted) is a -Mod; it lists them and asks "Install? (y/N)".
   Then it installs (or uninstalls) as with those arguments; output, refusals and exit codes are the same, plus
   the guided lines. It ends with "Press Enter to close" and waits for Enter, unless stdin is redirected. Any
@@ -62,12 +69,12 @@
 .PARAMETER GameDir
   The folder that holds NuclearNightmare\ (Steam: right-click the game > Manage > Browse local files).
 .PARAMETER Pack
-  The extracted base pack folder or its nn-base-<version>.zip. Default: the folder holding this script; run as
+  The extracted base pack folder or its base-<version>.zip. Default: the folder holding this script; run as
   Install-NNMods.exe, the folder holding the exe.
 .PARAMETER Mod
-  Mod zips (<id>-<version>.zip from the catalog) to install with it; several as -Mod a.zip,b.zip.
+  Mod zips (<mod>-<version>.zip from the catalog) to install with it; several as -Mod a.zip,b.zip.
 .PARAMETER Yes
-  Accepts the back-up-and-replace offer without asking.
+  Accepts the back-up-and-replace offer and the different-id replace without asking.
 .PARAMETER Ue4ssOn
   Answers "Turn UE4SS back on?" without asking, when the pinned UE4SS is installed but switched off (no
   Win64\dwmapi.dll): true, $true or 1 turns it on (writes the pack's dwmapi.dll), false, $false or 0 leaves it
@@ -119,6 +126,60 @@ $Sha256Rx = '^[0-9a-f]{64}\z'
 $OldLayoutItems = 'UE4SS.dll', 'UE4SS-settings.ini', 'UE4SS.log', 'xinput1_3.dll', 'Mods'
 $BackupItemNames = @('dwmapi.dll', 'ue4ss') + $OldLayoutItems
 $Ci = [StringComparison]::OrdinalIgnoreCase
+# Nucleus's id; ids are compared through ConvertTo-ModId (the block below).
+$CoreId = 'nuclearnightmare-community.nucleus'
+# The base pack's zip name: base-<x.y.z>[-<prerelease>].zip, case-sensitive (a regex, not a base-* glob, which a mod
+# named base-x would match). Same pattern in mods/map-spike/author/{make-zip.ps1,setup-exe/NNMapSetup.ps1}.
+$PackZipRx = '^base-\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?\.zip$'
+# A mod.json read for the different-id check is at most this many bytes.
+$MaxModJson = 65536
+
+# BEGIN modid
+# Mod id normalizer (mod-ids.md, "Normalizer"). Canonical copy: tools/release/modid.ps1, cases:
+# tools/release/tests/modid-cases.json, Lua twin: Nucleus lua/pkg/modid.lua. Never throws.
+#   ConvertTo-ModId $x       -> @{ Id = '<owner>.<mod>'; Error = $null } or @{ Id = $null; Error = '<message>' }
+#   Test-ModDisplayName $x   -> $null when $x is a valid displayName, else a message
+# Only ASCII letters are lowercased and the length is counted in UTF-8 bytes, as Lua does.
+function ConvertTo-ModId {
+    param([AllowNull()] [AllowEmptyString()] [object] $Id)
+    $forms = 'use <owner>.<mod> or github.com/<owner>.<mod>'
+    if ($Id -isnot [string]) { return @{ Id = $null; Error = 'an id must be a string' } }
+    $raw = [string] $Id
+    if ($raw.Length -eq 0) { return @{ Id = $null; Error = 'an id must not be empty' } }
+    if ($raw.Length -gt 200 -or [Text.Encoding]::UTF8.GetByteCount($raw) -gt 200) {
+        return @{ Id = $null; Error = 'an id must be at most 200 bytes' }
+    }
+    $chars = $raw.ToCharArray()
+    for ($i = 0; $i -lt $chars.Length; $i++) {
+        $n = [int] $chars[$i]
+        if ($n -ge 65 -and $n -le 90) { $chars[$i] = [char] ($n + 32) }
+    }
+    $s = -join $chars
+    if ($s.StartsWith('github.com/', [StringComparison]::Ordinal)) { $s = $s.Substring(11) }
+    if ($s.Contains('://') -or $s.StartsWith('www.', [StringComparison]::Ordinal)) {
+        return @{ Id = $null; Error = "an id is not a URL; $forms" }
+    }
+    $slash = $s.IndexOf('/')
+    if ($slash -ge 0 -and $s.Substring(0, $slash).Contains('.')) {
+        return @{ Id = $null; Error = "ids on hosts other than GitHub are not supported yet; $forms" }
+    }
+    if (-not $s.Contains('.')) { return @{ Id = $null; Error = "an id needs a namespace; $forms" } }
+    if ($s -cnotmatch '\A[a-z0-9-]+\.[a-z0-9-]+\z') {
+        return @{ Id = $null; Error = "an id must be <owner>.<mod> with only a-z, 0-9 and - in each part; $forms" }
+    }
+    return @{ Id = $s; Error = $null }
+}
+
+function Test-ModDisplayName {
+    param([AllowNull()] [AllowEmptyString()] [object] $Name)
+    if ($Name -isnot [string]) { return 'displayName must be a string' }
+    $s = [string] $Name
+    if ($s.Length -lt 1 -or $s.Length -gt 64) { return 'displayName must be 1 to 64 characters' }
+    if ($s -cmatch '[\x00-\x1F\x7F]') { return 'displayName must not contain control characters' }
+    if ($s.StartsWith(' ') -or $s.EndsWith(' ')) { return 'displayName must not start or end with a space' }
+    return $null
+}
+# END modid
 
 $script:refusal = $null
 $script:busy = $false
@@ -520,7 +581,7 @@ function Load-Pack {
         $readmePath = Join-Path $p 'README.txt'
         $readme = if (Test-Path -LiteralPath $readmePath -PathType Leaf) { [IO.File]::ReadAllBytes($readmePath) } else { $null }
     } elseif (Test-Path -LiteralPath $p -PathType Leaf) {
-        if ((Split-Path -Leaf $p) -notlike 'nn-base-*.zip') { Refuse "-Pack is neither a folder nor an nn-base-<version>.zip: $p" }
+        if ((Split-Path -Leaf $p) -cnotmatch $PackZipRx) { Refuse "-Pack is neither a folder nor a base-<version>.zip: $p" }
         $all = Read-Zip $p 'the pack zip'
         foreach ($k in @($all.Keys)) { if ($k.StartsWith('NuclearNightmare/', [StringComparison]::Ordinal)) { $files[$k] = $all[$k] } }
         $readme = $all['README.txt']
@@ -541,7 +602,7 @@ function Load-Pack {
     $nm = $null
     try { $nm = (Utf8-Text $files["$NucleusRel/mod.json"] 'the pack''s Nucleus mod.json') | ConvertFrom-Json } catch { }
     if ($nm -isnot [Management.Automation.PSCustomObject]) { Refuse "the pack's $NucleusRel/mod.json is not a JSON object" }
-    if ($nm.id -cne 'nucleus') { Refuse "the pack's Nucleus mod.json id '$($nm.id)' is not nucleus" }
+    if ((ConvertTo-ModId $nm.id).Id -cne $CoreId) { Refuse "the pack's Nucleus mod.json id is not $CoreId" }
     if ($nm.version -isnot [string] -or $nm.version -cnotmatch $SemverRx) { Refuse "the pack's Nucleus mod.json version '$($nm.version)' is not semver" }
     $base = $null
     if ($null -ne $readme) {
@@ -550,6 +611,44 @@ function Load-Pack {
     }
     if (-not $base) { Refuse "the pack's README.txt does not name its version (first line ""Nuclear Nightmare base pack <version>""): $p" }
     @{ Path = $p; Files = $files; Nucleus = $nm.version; Base = $base }
+}
+
+# A mod.json's identity for the different-id check: @{ Id = <normalized id or $null>; Label = <displayName, else
+# name, else the folder name>; Why = <why Id is $null> }. Bytes over $MaxModJson, not UTF-8, not a JSON object or
+# an id that doesn't normalize give Id $null (shown as "unknown id"). Never throws.
+function ModJson-Identity($bytes, [string] $folder) {
+    $r = @{ Id = $null; Label = $folder; Why = $null }
+    if ($bytes -isnot [byte[]]) { $r.Why = 'unreadable'; return $r }
+    if ($bytes.Length -gt $MaxModJson) { $r.Why = "over $MaxModJson bytes"; return $r }
+    $o = $null
+    try {
+        $t = (New-Object Text.UTF8Encoding($false, $true)).GetString($bytes)
+        if ($t.Length -gt 0 -and $t[0] -eq [char]0xFEFF) { $t = $t.Substring(1) }
+        $o = $t | ConvertFrom-Json
+    } catch { $r.Why = 'not JSON'; return $r }
+    if ($o -isnot [Management.Automation.PSCustomObject]) { $r.Why = 'not a JSON object'; return $r }
+    $props = @($o.PSObject.Properties.Name)
+    if ($props -ccontains 'displayName' -and $null -eq (Test-ModDisplayName $o.displayName)) { $r.Label = $o.displayName }
+    elseif ($props -ccontains 'name' -and $o.name -is [string] -and $o.name -cmatch $NameRx) { $r.Label = $o.name }
+    $idv = if ($props -ccontains 'id') { $o.id } else { $null }
+    $n = ConvertTo-ModId $idv
+    $r.Id = $n.Id; $r.Why = $n.Error
+    $r
+}
+# The identity of the game's Mods/<Name>/mod.json (at most $MaxModJson bytes are read), or $null when there is none.
+function Game-ModIdentity([string] $name) {
+    $p = Game-Path "$ModsRel/$name/mod.json"
+    $it = Get-Item -LiteralPath $p -Force -ErrorAction SilentlyContinue
+    if (-not $it) { return $null }
+    if ($it.PSIsContainer) { return ModJson-Identity $null $name }
+    if ($it.Length -gt $MaxModJson) { return ModJson-Identity (New-Object byte[] ($MaxModJson + 1)) $name }
+    $b = $null
+    try { $b = [IO.File]::ReadAllBytes($p) } catch { $b = $null }
+    ModJson-Identity $b $name
+}
+function Identity-Text($ident) {
+    $id = if ($ident.Id) { $ident.Id } else { 'unknown id' }
+    "$($ident.Label) ($id)"
 }
 
 # Each -Mod zip: only Mods/<Name>/ (one Name), LogicMods/<X>.pak and <X>_P.pak entries.
@@ -593,7 +692,12 @@ function Load-Mods {
         }
         if ($name -and -not $hasJson) { Refuse "$what has no $ModsRel/$name/mod.json" }
         if ($name -and -not $names.Add($name)) { Refuse "two -Mod zips hold the mod folder $name" }
-        $mods.Add(@{ Zip = $leafName; Name = $name; Files = $z })
+        $ident = $null
+        if ($name) {
+            $ident = ModJson-Identity $z["$ModsRel/$name/mod.json"] $name
+            if (-not $ident.Id) { Refuse "$what`: its $ModsRel/$name/mod.json has no valid id ($($ident.Why))" }
+        }
+        $mods.Add(@{ Zip = $leafName; Name = $name; Files = $z; Ident = $ident })
     }
     , $mods
 }
@@ -653,7 +757,7 @@ function Install {
     $mode = $chk.Mode
     $W = Game-Path $Win64Rel
     Report "game: $($script:game)"
-    Report "pack: nn-base $($pk.Base) (Nucleus $($pk.Nucleus)) from $($pk.Path)"
+    Report "pack: base $($pk.Base) (Nucleus $($pk.Nucleus)) from $($pk.Path)"
 
     $backup = $null; $items = @(); $oldModsTxt = $null
     if ($mode -ceq 'replaced') {
@@ -677,6 +781,38 @@ function Install {
         else { $turnOn = Ask-Accept 'Turn UE4SS back on? [y/N]' -NoYes }
     }
 
+    # The installed Nucleus (existing mode): $null (none), 'unknown' or its version.
+    $have = $null
+    if ($mode -ceq 'existing') {
+        $nj = Game-Path "$NucleusRel/mod.json"
+        if (Test-Path -LiteralPath $nj -PathType Leaf) {
+            try { $o = [IO.File]::ReadAllText($nj) | ConvertFrom-Json; if ($o.version -is [string] -and $o.version -cmatch $SemverRx) { $have = $o.version } else { $have = 'unknown' } } catch { $have = 'unknown' }
+        } elseif (Test-Path -LiteralPath (Game-Path $NucleusRel)) { $have = 'unknown' }
+    }
+
+    # Different id (mod-ids.md, "Collisions"): a Mods\<Name>\ this run replaces whose mod.json names another id
+    # (compared through ConvertTo-ModId; unreadable, over 64 KiB or not normalizable counts as another id). Only in
+    # existing mode: a fresh install has no ue4ss\ and a replaced one moves all of it into the backup.
+    if ($mode -ceq 'existing') {
+        $clash = New-Object Collections.Generic.List[string]
+        $checks = New-Object Collections.Generic.List[object]
+        if ($null -ne $have -and ($have -ceq 'unknown' -or (Compare-Semver $have $pk.Nucleus) -lt 0)) {
+            $checks.Add(@{ Name = 'Nucleus'; What = 'the base pack'; Ident = @{ Id = $CoreId; Label = 'Nucleus' } })
+        }
+        foreach ($m in $mods) { if ($m.Name) { $checks.Add(@{ Name = $m.Name; What = "-Mod $($m.Zip)"; Ident = $m.Ident }) } }
+        foreach ($c in $checks) {
+            $old = Game-ModIdentity $c.Name
+            if ($null -eq $old -or ($old.Id -and $old.Id -ceq $c.Ident.Id)) { continue }
+            $clash.Add("id-conflict: $(Win "$ModsRel/$($c.Name)")\ holds $(Identity-Text $old), not $(Identity-Text $c.Ident) from $($c.What)")
+        }
+        if ($clash.Count) {
+            foreach ($l in $clash) { Report $l }
+            $which = if ($clash.Count -eq 1) { 'that folder' } else { 'those folders' }
+            Report "offer: replace $which; the files there that this installer didn't write move into the backup folder (put back by -Uninstall)"
+            if (-not (Ask-Accept 'Replace the other mod? [y/N]')) { Refuse 'a mod folder holds a different mod (see id-conflict); nothing was changed' }
+        }
+    }
+
     # Plan every write in memory first.
     $writes = New-Object Collections.Specialized.OrderedDictionary ([StringComparer]::OrdinalIgnoreCase)
     $clear = New-Object Collections.Generic.List[string]
@@ -697,11 +833,6 @@ function Install {
             if ($turnOn) { $notes.Add('ue4ss: turned back on (wrote the pack''s Win64\dwmapi.dll)') }
             else { $notes.Add('ue4ss: left off; the game starts without mods until Win64\dwmapi.dll is back') }
         }
-        $have = $null
-        $nj = Game-Path "$NucleusRel/mod.json"
-        if (Test-Path -LiteralPath $nj -PathType Leaf) {
-            try { $o = [IO.File]::ReadAllText($nj) | ConvertFrom-Json; if ($o.version -is [string] -and $o.version -cmatch $SemverRx) { $have = $o.version } else { $have = 'unknown' } } catch { $have = 'unknown' }
-        } elseif (Test-Path -LiteralPath (Game-Path $NucleusRel)) { $have = 'unknown' }
         if ($null -eq $have) {
             foreach ($k in $nucleusFiles) { $writes[$k] = $pk.Files[$k] }
             $notes.Add("nucleus: installed $($pk.Nucleus)")
@@ -1131,13 +1262,13 @@ function Find-Zips {
     $dir = Installer-Dir
     Report "zips from: $dir"
     $zips = @(Get-ChildItem -LiteralPath $dir -File -Force | Where-Object { $_.Extension -ieq '.zip' } | Sort-Object Name)
-    $packs = @($zips | Where-Object { $_.Name -like 'nn-base-*.zip' })
-    if (-not $packs.Count) { Refuse "no nn-base-<version>.zip in $dir; put the base pack zip in the same folder as Install-NNMods.exe and start it again" }
+    $packs = @($zips | Where-Object { $_.Name -cmatch $PackZipRx })
+    if (-not $packs.Count) { Refuse "no base-<version>.zip in $dir; put the base pack zip in the same folder as Install-NNMods.exe and start it again" }
     if ($packs.Count -gt 1) { Refuse "more than one base pack in $dir ($(($packs | ForEach-Object { $_.Name }) -join ', ')); keep only the one to install and start it again" }
     $script:Pack = $packs[0].FullName
     $mods = New-Object Collections.Generic.List[string]
     foreach ($z in $zips) {
-        if ($z.Name -like 'nn-base-*.zip') { continue }
+        if ($z.Name -cmatch $PackZipRx) { continue }
         $kind = Mod-ZipKind $z.FullName
         if ($kind -ceq 'mod') { $mods.Add($z.FullName) } else { Report "skipped: $($z.Name) ($kind)" }
     }
