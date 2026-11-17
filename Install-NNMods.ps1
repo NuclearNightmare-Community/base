@@ -39,6 +39,26 @@
   lines are removed and the backup folder stays, holding the original mods.txt (delete it once the current
   mods.txt is as wanted).
 
+  Player data (the Mod Manager's choices and settings): emptying a mod folder (a -Mod's, or Nucleus's on update)
+  leaves settings.json and settings.json.bak directly in it in place, and in Mods\ModManager\ also state.json and
+  state.json.mm-bak: neither recorded nor backed up, one "kept: <path> (player data)" line each. In a folder whose
+  different-id replacement was accepted they move into the backup instead. A -Mod zip that holds such a path is
+  refused.
+
+  Stays off: a -Mod folder (never Nucleus or ModManager) gets "<Name> : 0" where "<Name> : 1" would go, not
+  counted as added, with "mod: <Name> stays off (turned off in the Mod Manager)", when Mods\ModManager\state.json
+  (or state.json.mm-bak when it is missing; read only, at most 16,384 bytes, UTF-8 JSON
+  {"version":1,"off":[...]}) lists it in off (case ignored) and mods.txt has at least one line for it and none of
+  them on (a value starting with 1). A state file it can't use gives one "mod-manager: <path> not used (<why>);
+  mods it turned off are turned on" line. It never turns a mod on or off by itself and never writes that state.
+
+  .disabled forms: a -Mod pak or Mods\<Name>\enabled.txt that is absent while its .disabled form exists, and the
+  enabled.txt of a mod that stays off, is written to <file>.disabled ("mod: <path> installed as <leaf>.disabled
+  (it is turned off)") and recorded under its own path. Such a .disabled form counts as recorded when its file is.
+
+  Uninstall also removes a recorded pak's or enabled.txt's .disabled form when the file itself is absent, and
+  every line of an added name whose value is 1 or 0.
+
   Output: one report line per action on stdout. Exit 0 when done; 1 with a last line "refused: <reason>"
   (nothing was written unless the reason says otherwise); 2 with "declined: nothing was changed".
   It never starts the game, downloads anything or touches files outside the game folder and the pack.
@@ -133,6 +153,16 @@ $CoreId = 'nuclearnightmare-community.nucleus'
 $PackZipRx = '^base-\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?\.zip$'
 # A mod.json read for the different-id check is at most this many bytes.
 $MaxModJson = 65536
+# The Mod Manager's folder and its state file (read only here; mods/mod-manager Scripts/state.lua): at most
+# $MaxMmState bytes, {"version":1,"off":[<folders the player turned off>],...}; .mm-bak is an interrupted write's copy.
+$MmName = 'ModManager'
+$MmStateRel = "$ModsRel/$MmName/state.json"
+$MaxMmState = 16384
+$MmFolderRx = '^[A-Za-z0-9_-]{1,64}\z'
+# Player data: leaf names directly in a Mods/<Name>/ folder that emptying the folder leaves in place (Nucleus's
+# settings store writes settings.json and .bak; the Mod Manager also writes state.json and .mm-bak).
+$KeptLeaves = @('settings.json', 'settings.json.bak')
+$MmKeptLeaves = @('state.json', 'state.json.mm-bak')
 
 # BEGIN modid
 # Mod id normalizer (mod-ids.md, "Normalizer"). Canonical copy: tools/release/modid.ps1, cases:
@@ -315,9 +345,15 @@ function Join-ModsTxt($m) {
     if ($m.Bom) { $b = [byte[]](@(0xEF, 0xBB, 0xBF) + $b) }
     , $b
 }
+# $true when a mods.txt line is on: its value after the first ":", whitespace removed, starts with 1.
+function Line-On([string] $line) {
+    $i = $line.IndexOf(':')
+    $i -ge 0 -and ($line.Substring($i + 1) -replace '\s', '').StartsWith('1')
+}
 # Puts "Nucleus : 1" first (other Nucleus lines removed) and each name's "<Name> : 1" directly above the
-# comment lines that precede "Keybinds : 1" (at the end when there is none). Returns bytes, reports, added lines.
-function Edit-ModsTxt([byte[]] $bytes, [string[]] $names) {
+# comment lines that precede "Keybinds : 1" (at the end when there is none); a name in $off gets "<Name> : 0"
+# there instead and is not counted as added. Returns bytes, reports, added lines.
+function Edit-ModsTxt([byte[]] $bytes, [string[]] $names, $off) {
     $m = Split-ModsTxt $bytes
     $L = $m.Lines
     $reports = New-Object Collections.Generic.List[string]
@@ -336,7 +372,8 @@ function Edit-ModsTxt([byte[]] $bytes, [string[]] $names) {
         $L.Insert(0, 'Nucleus : 1')
     }
     foreach ($name in $names) {
-        $want = "$name : 1"
+        $isOff = $null -ne $off -and $off.Contains($name)
+        $want = if ($isOff) { "$name : 0" } else { "$name : 1" }
         $idx = @(for ($i = 0; $i -lt $L.Count; $i++) { if ((Line-Name $L[$i]) -ieq $name) { $i } })
         $oldLines = @($idx | ForEach-Object { $L[$_].Trim() })
         for ($j = $idx.Count - 1; $j -ge 0; $j--) { $L.RemoveAt($idx[$j]) }
@@ -352,7 +389,8 @@ function Edit-ModsTxt([byte[]] $bytes, [string[]] $names) {
         }
         $L.Insert($at, $want)
         if ($idx.Count -eq 0) {
-            $added.Add($want); $reports.Add("mods.txt: added ""$want"" $where")
+            if (-not $isOff) { $added.Add($want) }
+            $reports.Add("mods.txt: added ""$want"" $where")
         } elseif (-not ($idx.Count -eq 1 -and $oldLines[0] -ceq $want -and $idx[0] -eq $at)) {
             $reports.Add("mods.txt: ""$want"" is now $where (was ""$($oldLines -join '", "')"")")
         }
@@ -361,7 +399,8 @@ function Edit-ModsTxt([byte[]] $bytes, [string[]] $names) {
     if (Same-Bytes $new $bytes) { $reports.Clear(); $reports.Add('mods.txt: unchanged') }
     @{ Bytes = $new; Reports = $reports; Added = $added }
 }
-# Removes the given "<Name> : 1" lines (uninstall of an existing-mode install).
+# Removes, for each given "<Name> : 1", every line of that name whose value is 1 or 0 (uninstall of an
+# existing-mode install; the 0 is a mod the player turned off). Removed lists each line as found, trimmed.
 function Remove-ModsLines([byte[]] $bytes, [string[]] $lines) {
     $m = Split-ModsTxt $bytes
     $removed = New-Object Collections.Generic.List[string]
@@ -369,7 +408,7 @@ function Remove-ModsLines([byte[]] $bytes, [string[]] $lines) {
         $name = Line-Name $want
         for ($i = $m.Lines.Count - 1; $i -ge 0; $i--) {
             $t = $m.Lines[$i].Trim()
-            if ((Line-Name $t) -ieq $name -and $t.Substring($t.IndexOf(':') + 1).Trim() -ceq '1') { $m.Lines.RemoveAt($i); $removed.Add($want) }
+            if ((Line-Name $t) -ieq $name -and $t.Substring($t.IndexOf(':') + 1).Trim() -cin '1', '0') { $m.Lines.RemoveAt($i); $removed.Add($t) }
         }
     }
     @{ Bytes = (Join-ModsTxt $m); Removed = $removed }
@@ -450,6 +489,40 @@ function Remove-Tree([string] $path) {
         $item.Attributes = [IO.FileAttributes]::Normal
         [IO.File]::Delete($path)
     }
+}
+# Empties a folder like Remove-Tree, but leaves the files directly in it whose leaf name is in $keep (case ignored);
+# the folder stays when one is left. A link or a file at $path is removed as by Remove-Tree.
+function Clear-Folder([string] $path, [string[]] $keep) {
+    $item = Get-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
+    if (-not $item) { return }
+    $keep = [string[]]@($keep | Where-Object { $_ })
+    if (-not $keep.Count -or -not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { Remove-Tree $path; return }
+    $left = 0
+    foreach ($c in @(Get-ChildItem -LiteralPath $path -Force)) {
+        if (-not $c.PSIsContainer -and (@($keep) -icontains $c.Name)) { $left++; continue }
+        Remove-Tree $c.FullName
+    }
+    if (-not $left) { Remove-Tree $path }
+}
+# The player-data leaf names kept when the mod folder $name is emptied.
+function Kept-Leaves([string] $name) {
+    if ($name -ieq $MmName) { return [string[]]@($KeptLeaves + $MmKeptLeaves) }
+    [string[]]$KeptLeaves
+}
+# The game-relative path of a recorded file F's turned-off form.
+function Disabled-Rel([string] $rel) { "$rel.disabled" }
+# $true for a file that has a .disabled form: a .pak, or Mods/<Name>/enabled.txt.
+function Has-DisabledForm([string] $rel) {
+    if ($rel.EndsWith('.pak', $Ci)) { return $true }
+    $rel.StartsWith("$ModsRel/", $Ci) -and $rel.Substring($ModsRel.Length + 1) -imatch '^[^/]+/enabled\.txt\z'
+}
+# The recorded file F as it is on disk: F when it is a file, F.disabled (only for a file that has that form) when F
+# is absent and that is a file, else $null.
+function Recorded-OnDisk([string] $rel) {
+    $p = Game-Path $rel
+    if (Test-Path -LiteralPath $p -PathType Leaf) { return $rel }
+    if ((Has-DisabledForm $rel) -and -not (Test-Path -LiteralPath $p) -and (Test-Path -LiteralPath (Game-Path (Disabled-Rel $rel)) -PathType Leaf)) { return Disabled-Rel $rel }
+    $null
 }
 # Full paths of the files under $path (or $path itself when it is a file), never following links: a link is
 # listed as one item, like a file.
@@ -651,6 +724,40 @@ function Identity-Text($ident) {
     "$($ident.Label) ($id)"
 }
 
+# The Mod Manager's state, read only: Mods/ModManager/state.json, or state.json.mm-bak when the first is missing.
+# Returns @{ Off = <set of folder names, case ignored>; Rel = <the file read or $null>; Why = <why it isn't used or
+# $null> }. Missing: an empty set, no Why. Unusable (over $MaxMmState bytes, not UTF-8, not JSON, not an object,
+# version not 1, off not an array): an empty set and Why. Entries other than folder-name strings are ignored. Never throws.
+function Read-MmState {
+    $r = @{ Off = (Path-Set @()); Rel = $null; Why = $null }
+    try {
+        foreach ($rel in $MmStateRel, "$MmStateRel.mm-bak") {
+            if (Test-Path -LiteralPath (Game-Path $rel) -PathType Leaf) { $r.Rel = $rel; break }
+        }
+        if (-not $r.Rel) { return $r }
+        $fi = New-Object IO.FileInfo (Game-Path $r.Rel)
+        if ($fi.Length -gt $MaxMmState) { $r.Why = "over $MaxMmState bytes"; return $r }
+        $bytes = [IO.File]::ReadAllBytes($fi.FullName)
+        if ($bytes.Length -gt $MaxMmState) { $r.Why = "over $MaxMmState bytes"; return $r }
+        try { $t = (New-Object Text.UTF8Encoding($false, $true)).GetString($bytes) } catch { $r.Why = 'not UTF-8'; return $r }
+        if ($t.Length -gt 0 -and $t[0] -eq [char]0xFEFF) { $t = $t.Substring(1) }
+        $o = $null
+        try { $o = $t | ConvertFrom-Json } catch { $r.Why = 'not JSON'; return $r }
+        # The text check too: pwsh 7 turns a one-element top-level array into its element.
+        if ($o -isnot [Management.Automation.PSCustomObject] -or -not $t.TrimStart().StartsWith('{')) { $r.Why = 'not a JSON object'; return $r }
+        $props = @($o.PSObject.Properties.Name)
+        $v = if ($props -ccontains 'version') { $o.version } else { $null }
+        if (-not (($v -is [int] -or $v -is [long]) -and $v -eq 1)) { $r.Why = 'version is not 1'; return $r }
+        $off = $null
+        if ($props -ccontains 'off') { $off = $o.off } # not through an if expression, which would unroll the array
+        if ($off -isnot [array]) { $r.Why = 'off is not an array'; return $r }
+        foreach ($x in $off) { if ($x -is [string] -and $x -cmatch $MmFolderRx) { $null = $r.Off.Add($x) } }
+    } catch {
+        $r.Off = Path-Set @(); $r.Why = 'could not be read'
+    }
+    $r
+}
+
 # Each -Mod zip: only Mods/<Name>/ (one Name), LogicMods/<X>.pak and <X>_P.pak entries.
 function Load-Mods {
     $paths = New-Object Collections.Generic.List[string]
@@ -681,6 +788,7 @@ function Load-Mods {
                 if ($name -and $name -cne $n) { Refuse "$what has more than one mod folder: $name, $n" }
                 $name = $n
                 if ($segs.Count -eq 2 -and $segs[1] -ieq 'mod.json') { $hasJson = $true }
+                if ($segs.Count -eq 2 -and (@(Kept-Leaves $n) -icontains $segs[1])) { Refuse "$what holds $k; a mod zip never holds the player's settings or state" }
             } elseif ($k -match '^NuclearNightmare/Content/Paks/LogicMods/[^/]+\.pak\z') {
                 if ($leaf -ieq 'Nucleus.pak') { Refuse "$what holds $k; Nucleus comes only with the base pack" }
             } elseif ($k -match '^NuclearNightmare/Content/Paks/[^/]+_P\.pak\z') {
@@ -793,8 +901,11 @@ function Install {
     # Different id (mod-ids.md, "Collisions"): a Mods\<Name>\ this run replaces whose mod.json names another id
     # (compared through ConvertTo-ModId; unreadable, over 64 KiB or not normalizable counts as another id). Only in
     # existing mode: a fresh install has no ue4ss\ and a replaced one moves all of it into the backup.
+    # Folders whose different-id replacement was accepted: their player data moves into the backup like every other file.
+    $accepted = Path-Set @()
     if ($mode -ceq 'existing') {
         $clash = New-Object Collections.Generic.List[string]
+        $clashNames = New-Object Collections.Generic.List[string]
         $checks = New-Object Collections.Generic.List[object]
         if ($null -ne $have -and ($have -ceq 'unknown' -or (Compare-Semver $have $pk.Nucleus) -lt 0)) {
             $checks.Add(@{ Name = 'Nucleus'; What = 'the base pack'; Ident = @{ Id = $CoreId; Label = 'Nucleus' } })
@@ -804,12 +915,14 @@ function Install {
             $old = Game-ModIdentity $c.Name
             if ($null -eq $old -or ($old.Id -and $old.Id -ceq $c.Ident.Id)) { continue }
             $clash.Add("id-conflict: $(Win "$ModsRel/$($c.Name)")\ holds $(Identity-Text $old), not $(Identity-Text $c.Ident) from $($c.What)")
+            $clashNames.Add($c.Name)
         }
         if ($clash.Count) {
             foreach ($l in $clash) { Report $l }
             $which = if ($clash.Count -eq 1) { 'that folder' } else { 'those folders' }
             Report "offer: replace $which; the files there that this installer didn't write move into the backup folder (put back by -Uninstall)"
             if (-not (Ask-Accept 'Replace the other mod? [y/N]')) { Refuse 'a mod folder holds a different mod (see id-conflict); nothing was changed' }
+            foreach ($n in $clashNames) { $null = $accepted.Add($n) }
         }
     }
 
@@ -844,19 +957,50 @@ function Install {
             $notes.Add("nucleus: kept $have (the pack has $($pk.Nucleus))")
         }
     }
+    # mods.txt as it is before this run's edit (a -Mod zip never holds mods.txt).
+    $modsPath = Game-Path $ModsTxtRel
+    $modsBefore = if ($writes.Contains($ModsTxtRel)) { $writes[$ModsTxtRel] } elseif (Test-Path -LiteralPath $modsPath -PathType Leaf) { [IO.File]::ReadAllBytes($modsPath) } else { $pk.Files[$ModsTxtRel] }
+    # Stays off: a -Mod folder (never Nucleus or the Mod Manager) the Mod Manager's state lists in off (case ignored)
+    # whose mods.txt lines, at least one, are all off.
+    $stayOff = Path-Set @()
+    if (@($mods | Where-Object { $_.Name }).Count) {
+        $mm = Read-MmState
+        if ($mm.Why) { Report "mod-manager: $(Win $mm.Rel) not used ($($mm.Why)); mods it turned off are turned on" }
+        elseif ($mm.Off.Count) {
+            $mtx = Split-ModsTxt $modsBefore
+            foreach ($m in $mods) {
+                $n = $m.Name
+                if (-not $n -or $n -ieq $MmName -or $n -ieq 'Nucleus' -or -not $mm.Off.Contains($n)) { continue }
+                $lines = @($mtx.Lines | Where-Object { (Line-Name $_) -ieq $n })
+                if ($lines.Count -and -not @($lines | Where-Object { Line-On $_ }).Count) { $null = $stayOff.Add($n) }
+            }
+        }
+    }
+    # $dest: a -Mod file written to its .disabled form (a pak or Mods/<Name>/enabled.txt that is absent while its
+    # .disabled form exists, or the enabled.txt of a mod that stays off); it is still recorded under its own path.
+    $dest = New-Object Collections.Specialized.OrderedDictionary ([StringComparer]::OrdinalIgnoreCase)
     $names = New-Object Collections.Generic.List[string]
     foreach ($m in $mods) {
         if ($m.Name) { $clear.Add("$ModsRel/$($m.Name)"); $names.Add($m.Name) }
         foreach ($k in @($m.Files.Keys)) { $writes[$k] = $m.Files[$k] }
         $label = if ($m.Name) { $m.Name } else { 'paks only' }
         $notes.Add("mod: $($m.Zip) ($label, $(Count-Of $m.Files.Count 'file'))")
+        $isOff = $m.Name -and $stayOff.Contains($m.Name)
+        if ($isOff) { $notes.Add("mod: $($m.Name) stays off (turned off in the Mod Manager)") }
+        foreach ($k in @($m.Files.Keys)) {
+            $isEnabled = $m.Name -and $k -ieq "$ModsRel/$($m.Name)/enabled.txt"
+            if (-not ($isEnabled -or $k.EndsWith('.pak', $Ci))) { continue }
+            $dk = Disabled-Rel $k
+            if (($isEnabled -and $isOff) -or (-not (Test-Path -LiteralPath (Game-Path $k)) -and (Test-Path -LiteralPath (Game-Path $dk)))) {
+                $dest[$k] = $dk
+                $notes.Add("mod: $(Win $k) installed as $($dk.Substring($dk.LastIndexOf('/') + 1)) (it is turned off)")
+            }
+        }
     }
     # Recorded files: what this run writes, except an existing mods.txt it only edits (that one is handled by
     # mods_txt_added / mods_txt_sha256 and, the first time, a backup copy).
     $recorded = [string[]]@($writes.Keys)
-    $modsPath = Game-Path $ModsTxtRel
-    $modsBefore = if ($writes.Contains($ModsTxtRel)) { $writes[$ModsTxtRel] } elseif (Test-Path -LiteralPath $modsPath -PathType Leaf) { [IO.File]::ReadAllBytes($modsPath) } else { $pk.Files[$ModsTxtRel] }
-    $edit = Edit-ModsTxt $modsBefore $names.ToArray()
+    $edit = Edit-ModsTxt $modsBefore $names.ToArray() $stayOff
     $modsChanged = $writes.Contains($ModsTxtRel) -or -not (Same-Bytes $edit.Bytes $modsBefore)
     if ($modsChanged) { $writes[$ModsTxtRel] = $edit.Bytes }
 
@@ -865,14 +1009,31 @@ function Install {
     # items move with them; the mods.txt an earlier run already backed up is ours to edit again.
     $priorFiles = Path-Set $(if ($prior) { $prior.files } else { @() })
     $priorKept = Path-Set $(if ($prior) { $prior.preserved } else { @() })
+    # Each write's key by the path it is written to.
+    $keyAt = New-Object Collections.Specialized.OrderedDictionary ([StringComparer]::OrdinalIgnoreCase)
     $targets = New-Object Collections.Generic.List[string]
-    foreach ($k in @($writes.Keys)) { $targets.Add($k) }
+    foreach ($k in @($writes.Keys)) {
+        $d = if ($dest.Contains($k)) { $dest[$k] } else { $k }
+        $keyAt[$d] = $k
+        $targets.Add($d)
+    }
+    # Player data directly in a folder to be emptied (settings.json, and the Mod Manager's state) stays in place:
+    # neither recorded nor backed up. Not in a folder whose different-id replacement was accepted, nor in a link.
+    $keepIn = @{}
+    $kept = New-Object Collections.Generic.List[string]
     foreach ($d in $clear) {
+        $name = $d.Substring($ModsRel.Length + 1)
+        $dItem = Get-Item -LiteralPath (Game-Path $d) -Force -ErrorAction SilentlyContinue
+        $isDir = $dItem -and $dItem.PSIsContainer -and ($dItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -eq 0
+        $leaves = if ($isDir -and -not $accepted.Contains($name)) { Kept-Leaves $name } else { [string[]]@() }
+        $keepIn[$d] = $leaves
         $found = New-Object Collections.Generic.List[string]
         Files-Under (Game-Path $d) $found
         foreach ($f in $found) {
             $r = Rel-Of $f
             if (-not $r) { Refuse "can't back up $f before replacing its folder: not a safe path under NuclearNightmare\" }
+            $sub = if ($r.StartsWith("$d/", $Ci)) { $r.Substring($d.Length + 1) } else { $null }
+            if ($sub -and -not $sub.Contains('/') -and (@($leaves) -icontains $sub) -and -not (Test-Path -LiteralPath $f -PathType Container)) { $kept.Add($r); continue }
             $targets.Add($r)
         }
     }
@@ -880,6 +1041,11 @@ function Install {
     $seen = Path-Set @()
     foreach ($r in $targets) {
         if (-not $seen.Add($r) -or $priorFiles.Contains($r)) { continue }
+        # A pak's or enabled.txt's .disabled form counts as recorded when the file is.
+        if ($r.EndsWith('.disabled', $Ci)) {
+            $plain = $r.Substring(0, $r.Length - '.disabled'.Length)
+            if ((Has-DisabledForm $plain) -and $priorFiles.Contains($plain)) { continue }
+        }
         if ($r -ieq $ModsTxtRel -and $priorKept.Contains($r)) { continue }
         $inItem = $false
         foreach ($i in $items) { $ir = "$Win64Rel/$i"; if ($r -ieq $ir -or $r.StartsWith("$ir/", $Ci)) { $inItem = $true } }
@@ -901,7 +1067,7 @@ function Install {
     # grow with each move, so the state never names an item the backup folder doesn't hold; a preserved write
     # target is recorded only once the player's file is in the backup.
     if ($backup) { $null = [IO.Directory]::CreateDirectory($bk) }
-    $recordedNow = [string[]]@($recorded | Where-Object { -not $preserveSet.Contains($_) })
+    $recordedNow = [string[]]@($recorded | Where-Object { $d = if ($dest.Contains($_)) { $dest[$_] } else { $_ }; -not $preserveSet.Contains($d) })
     $st = [pscustomobject]@{ base = $pk.Base; mode = $mode; backup = $backup; backup_items = [string[]]@()
         files = (Union @() $recordedNow); preserved = [string[]]@(); mods_txt_added = (Union @() $edit.Added.ToArray()); mods_txt_sha256 = $null }
     if ($prior) {
@@ -939,13 +1105,14 @@ function Install {
         try { Move-To (Game-Path $r) $dst } catch { Remove-EmptyUp (Split-Path -LiteralPath $dst) $script:game; throw }
         $st.backup = $bkName
         $st.preserved = Union $st.preserved @($r)
-        if ($recorded -contains $r) { $st.files = Union $st.files @($r) }
+        if ($keyAt.Contains($r) -and $recorded -contains $keyAt[$r]) { $st.files = Union $st.files @($keyAt[$r]) }
         Write-State $statePath $st
         Report "backup: moved $(Win $r) to $bkName\$(Win $r)"
     }
-    foreach ($d in $clear) { Remove-Tree (Game-Path $d) }
+    foreach ($d in $clear) { Clear-Folder (Game-Path $d) $keepIn[$d] }
+    foreach ($r in $kept) { Report "kept: $(Win $r) (player data)" }
     foreach ($k in @($writes.Keys)) {
-        $dst = Game-Path $k
+        $dst = Game-Path $(if ($dest.Contains($k)) { $dest[$k] } else { $k })
         $null = [IO.Directory]::CreateDirectory((Split-Path -LiteralPath $dst))
         [IO.File]::WriteAllBytes($dst, [byte[]]$writes[$k])
     }
@@ -998,6 +1165,11 @@ function Uninstall {
         if ($f -ieq "$Win64Rel/dwmapi.dll" -and $keep -contains 'dwmapi.dll') { continue }
         if ($f.StartsWith("$Win64Rel/ue4ss/", $Ci) -and $keep -contains 'ue4ss') { continue }
         $null = $gone.Add($f)
+        # A recorded file the player turned off: its .disabled form goes in its place (not fresh mode's dwmapi.dll,
+        # which is handled on its own).
+        if (-not $existing -and $f -ieq "$Win64Rel/dwmapi.dll") { continue }
+        $on = Recorded-OnDisk $f
+        if ($on -and $on -cne $f) { $null = $gone.Add($on) }
     }
 
     # Pre-checks: nothing changes unless every backup item and preserved file can go back.
@@ -1029,8 +1201,8 @@ function Uninstall {
                 $n = 0
                 foreach ($f in $st.files) {
                     if (-not $f.StartsWith("$Win64Rel/ue4ss/", $Ci)) { continue }
-                    $p = Game-Path $f
-                    if (Test-Path -LiteralPath $p -PathType Leaf) { Remove-Tree $p; $n++ }
+                    $on = Recorded-OnDisk $f
+                    if ($on) { Remove-Tree (Game-Path $on); $n++ }
                 }
                 Report "removed: $(Count-Of $n 'recorded file') in Win64\ue4ss\"
                 # Everything else under ue4ss\ (mods, settings and logs added later) goes to the leftovers folder.
@@ -1057,8 +1229,8 @@ function Uninstall {
         $removed = 0
         foreach ($f in $st.files) {
             if ($f.StartsWith("$Win64Rel/ue4ss/", $Ci) -or $f -ieq "$Win64Rel/dwmapi.dll") { continue }
-            $p = Game-Path $f
-            if (Test-Path -LiteralPath $p -PathType Leaf) { Remove-Tree $p; $removed++ }
+            $on = Recorded-OnDisk $f
+            if ($on) { Remove-Tree (Game-Path $on); $removed++ }
         }
         Report "removed: $(Count-Of $removed 'other recorded file')"
         if ($bk) {
@@ -1074,7 +1246,8 @@ function Uninstall {
         $stop = Game-Path "$Win64Rel/ue4ss"
         foreach ($f in $st.files) {
             $p = Game-Path $f
-            if (Test-Path -LiteralPath $p -PathType Leaf) { Remove-Tree $p; $removed++ }
+            $on = Recorded-OnDisk $f
+            if ($on) { Remove-Tree (Game-Path $on); $removed++ }
             if ($f.StartsWith("$Win64Rel/ue4ss/", $Ci)) { Remove-EmptyUp (Split-Path -LiteralPath $p) $stop }
         }
         Report "removed: $(Count-Of $removed 'recorded file')"
