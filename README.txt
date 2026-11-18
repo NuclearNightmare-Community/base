@@ -134,6 +134,24 @@ the base pack's files already in place are kept. A mod whose zip puts no
 folder under ue4ss\Mods\ (paks only) needs no mods.txt line. To turn a mod
 off, change its 1 to 0 in mods.txt.
 
+Installing a mod again or updating it keeps your choices and settings:
+
+- A mod you turned off in the Mod Manager stays off: its line stays
+  "<Name> : 0" and the installer prints "mod: <Name> stays off". (A mod you
+  turned off only by editing mods.txt by hand is turned on again, as
+  before.) Nucleus and the Mod Manager itself are always turned on.
+- A mod's settings (settings.json and settings.json.bak in its folder under
+  ue4ss\Mods\, Nucleus's too) and the Mod Manager's own state.json stay
+  where they are; each prints a "kept:" line. Only when you agree to replace
+  a different mod in the same folder do its settings move to the backup
+  folder with the rest of it.
+- A mod pak you turned off (renamed to .pak.disabled) is updated under that
+  name and stays off.
+
+If the Mod Manager's state file can't be read, the installer says so in a
+"mod-manager:" line and turns those mods on. A mod zip that contains
+settings or Mod Manager state files is refused.
+
 
 3. Uninstall
 ------------
@@ -158,6 +176,13 @@ to keep your changes.
 
 If the installer found this exact UE4SS already there, it removes only what
 it installed: files you added under ue4ss\ later stay where they are.
+
+Files it installed that you turned off (renamed to .disabled, for example
+by the Mod Manager) are removed too, and so are the mods.txt lines it added,
+whether they now end in 1 or 0. Mod settings (settings.json) and the Mod
+Manager's state are yours: they stay in place when the installer found this
+exact UE4SS already there, and otherwise move into ue4ss-leftovers-<date>\
+with the other files it didn't write.
 
 If the installer only edited your mods.txt, it puts your original mods.txt
 back when the file is unchanged since the install. If you changed it in the
