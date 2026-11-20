@@ -182,6 +182,7 @@ $MmKeptLeaves = @('state.json', 'state.json.mm-bak')
 $Renames = @{
     'nuclearnightmare-community.hud-clock'         = @{ Name = 'Clock'; Id = 'nuclearnightmare-community.clock' }
     'nuclearnightmare-community.custom-difficulty' = @{ Name = 'Difficulty'; Id = 'nuclearnightmare-community.difficulty' }
+    'nuclearnightmare-community.game-fixes'        = @{ Name = 'RandomMode'; Id = 'nuclearnightmare-community.random-mode' }
 }
 
 # BEGIN modid
