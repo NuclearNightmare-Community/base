@@ -52,6 +52,19 @@
   them on (a value starting with 1). A state file it can't use gives one "mod-manager: <path> not used (<why>);
   mods it turned off are turned on" line. It never turns a mod on or off by itself and never writes that state.
 
+  Renamed mods: the installer knows a few mods that got a new name (id and folder) before their public release
+  ($Renames). When the pinned UE4SS is already there and a -Mod has such a new id while Mods\<old Name>\mod.json
+  holds that mod's old id, it migrates the old folder: settings.json and settings.json.bak in it are written into
+  the new folder (recorded) unless the new folder keeps its own, the old folder is emptied like an accepted
+  different-id folder (its player data included: files no earlier install recorded move into the backup) and
+  removed, every mods.txt line of the old name is removed ("mods.txt: removed ..."), and one "migrated: <old
+  folder> -> <new folder>" line is reported. For stays off the old name counts as the mod's name too: the Mod
+  Manager's off list may name either, and every line of either name must be off. A Mods\<old Name>\ without
+  mod.json, or with another id, is another mod's: it and its lines stay untouched. A -Mod list holding a mod under
+  both its old and its new id is refused. -Uninstall puts the old folder's backed-up files (its settings among
+  them) back; mods.txt comes back as after any install: byte for byte when it is unchanged since, otherwise only
+  the added lines are removed (the old name's line then stays gone).
+
   .disabled forms: a -Mod pak or Mods\<Name>\enabled.txt that is absent while its .disabled form exists, and the
   enabled.txt of a mod that stays off, is written to <file>.disabled ("mod: <path> installed as <leaf>.disabled
   (it is turned off)") and recorded under its own path. Such a .disabled form counts as recorded when its file is.
@@ -105,9 +118,9 @@
 .EXAMPLE
   powershell -ExecutionPolicy Bypass -File .\Install-NNMods.ps1 -GameDir "C:\Program Files (x86)\Steam\steamapps\common\Nuclear Nightmare"
 .EXAMPLE
-  powershell -ExecutionPolicy Bypass -File .\Install-NNMods.ps1 -GameDir "D:\Games\Nuclear Nightmare" -Mod .\clock-1.0.0.zip
+  powershell -ExecutionPolicy Bypass -File .\Install-NNMods.ps1 -GameDir "D:\Games\Nuclear Nightmare" -Mod .\hud-clock-1.0.0.zip
 .EXAMPLE
-  powershell -ExecutionPolicy Bypass -File .\Install-NNMods.ps1 -GameDir "D:\Games\Nuclear Nightmare" -Mod .\clock-1.0.0.zip -Ue4ssOn true
+  powershell -ExecutionPolicy Bypass -File .\Install-NNMods.ps1 -GameDir "D:\Games\Nuclear Nightmare" -Mod .\hud-clock-1.0.0.zip -Ue4ssOn true
 .EXAMPLE
   powershell -ExecutionPolicy Bypass -File .\Install-NNMods.ps1 -GameDir "D:\Games\Nuclear Nightmare" -Uninstall
 #>
@@ -163,6 +176,12 @@ $MmFolderRx = '^[A-Za-z0-9_-]{1,64}\z'
 # settings store writes settings.json and .bak; the Mod Manager also writes state.json and .mm-bak).
 $KeptLeaves = @('settings.json', 'settings.json.bak')
 $MmKeptLeaves = @('state.json', 'state.json.mm-bak')
+# Renamed mods (distribution story 15): <new id> = the folder and id the same mod had before its rename. In existing
+# mode a -Mod with a new id migrates Mods/<old Name>/ when its mod.json holds the old id (see "Renamed mods" above).
+$Renames = @{
+    'nuclearnightmare-community.hud-clock'         = @{ Name = 'Clock'; Id = 'nuclearnightmare-community.clock' }
+    'nuclearnightmare-community.custom-difficulty' = @{ Name = 'Difficulty'; Id = 'nuclearnightmare-community.difficulty' }
+}
 
 # BEGIN modid
 # Mod id normalizer (mod-ids.md, "Normalizer"). Canonical copy: tools/release/modid.ps1, cases:
@@ -352,13 +371,19 @@ function Line-On([string] $line) {
 }
 # Puts "Nucleus : 1" first (other Nucleus lines removed) and each name's "<Name> : 1" directly above the
 # comment lines that precede "Keybinds : 1" (at the end when there is none); a name in $off gets "<Name> : 0"
-# there instead and is not counted as added. Returns bytes, reports, added lines.
-function Edit-ModsTxt([byte[]] $bytes, [string[]] $names, $off) {
+# there instead and is not counted as added. $drop maps a migrated mod's old name to its new one: every line of the
+# old name is removed. Returns bytes, reports, added lines.
+function Edit-ModsTxt([byte[]] $bytes, [string[]] $names, $off, [hashtable] $drop = @{}) {
     $m = Split-ModsTxt $bytes
     $L = $m.Lines
     $reports = New-Object Collections.Generic.List[string]
     $added = New-Object Collections.Generic.List[string]
     if (-not $m.Trailing -and $L.Count -eq 0) { $m.Trailing = $true }
+    foreach ($oldName in @($drop.Keys)) {
+        for ($i = $L.Count - 1; $i -ge 0; $i--) {
+            if ((Line-Name $L[$i]) -ieq $oldName) { $reports.Add("mods.txt: removed ""$($L[$i].Trim())"" ($($drop[$oldName]) replaces it)"); $L.RemoveAt($i) }
+        }
+    }
 
     $idx = @(for ($i = 0; $i -lt $L.Count; $i++) { if ((Line-Name $L[$i]) -ieq 'Nucleus') { $i } })
     if (-not ($idx.Count -eq 1 -and $idx[0] -eq 0 -and $L[0].Trim() -ceq 'Nucleus : 1')) {
@@ -807,6 +832,15 @@ function Load-Mods {
         }
         $mods.Add(@{ Zip = $leafName; Name = $name; Files = $z; Ident = $ident })
     }
+    # A renamed mod given under both its old and its new id: one would overwrite the other's migration.
+    foreach ($m in $mods) {
+        if (-not $m.Ident -or -not $Renames.ContainsKey($m.Ident.Id)) { continue }
+        foreach ($o in $mods) {
+            if ($o.Ident -and $o.Ident.Id -ceq $Renames[$m.Ident.Id].Id) {
+                Refuse "-Mod $($o.Zip) ($($o.Ident.Id)) and -Mod $($m.Zip) ($($m.Ident.Id)) are the same mod under its old and new name; give only $($m.Zip)"
+            }
+        }
+    }
     , $mods
 }
 
@@ -925,6 +959,21 @@ function Install {
             foreach ($n in $clashNames) { $null = $accepted.Add($n) }
         }
     }
+    # Renamed mods ($Renames): a -Mod whose id is a new id, while Mods\<old Name>\mod.json holds the old id, migrates
+    # that folder. Its player data moves into the backup like an accepted different-id folder's, after the kept
+    # leaves are carried into the new folder (below). Another mod's folder under the old name stays untouched.
+    $migrate = New-Object Collections.Generic.List[object]
+    if ($mode -ceq 'existing') {
+        foreach ($m in $mods) {
+            if (-not $m.Name -or -not $Renames.ContainsKey($m.Ident.Id)) { continue }
+            $was = $Renames[$m.Ident.Id]
+            if ($was.Name -ieq $m.Name) { continue }
+            $old = Game-ModIdentity $was.Name
+            if ($null -eq $old -or $old.Id -cne $was.Id) { continue }
+            $migrate.Add(@{ Old = $was.Name; New = $m.Name })
+            $null = $accepted.Add($was.Name)
+        }
+    }
 
     # Plan every write in memory first.
     $writes = New-Object Collections.Specialized.OrderedDictionary ([StringComparer]::OrdinalIgnoreCase)
@@ -970,8 +1019,17 @@ function Install {
             $mtx = Split-ModsTxt $modsBefore
             foreach ($m in $mods) {
                 $n = $m.Name
-                if (-not $n -or $n -ieq $MmName -or $n -ieq 'Nucleus' -or -not $mm.Off.Contains($n)) { continue }
-                $lines = @($mtx.Lines | Where-Object { (Line-Name $_) -ieq $n })
+                if (-not $n -or $n -ieq $MmName -or $n -ieq 'Nucleus') { continue }
+                # A renamed mod's old name is an alias (the Mod Manager's state keeps the name it saw), while this
+                # run migrates the old folder or no folder of that name is left; never for another mod's folder.
+                $alias = New-Object Collections.Generic.HashSet[string] ([StringComparer]::OrdinalIgnoreCase)
+                $null = $alias.Add($n)
+                if ($Renames.ContainsKey($m.Ident.Id)) {
+                    $oldName = $Renames[$m.Ident.Id].Name
+                    if (@($migrate | Where-Object { $_.New -ieq $n }).Count -or -not (Test-Path -LiteralPath (Game-Path "$ModsRel/$oldName"))) { $null = $alias.Add($oldName) }
+                }
+                if (-not @($alias | Where-Object { $mm.Off.Contains($_) }).Count) { continue }
+                $lines = @($mtx.Lines | Where-Object { $ln = Line-Name $_; $null -ne $ln -and $alias.Contains($ln) })
                 if ($lines.Count -and -not @($lines | Where-Object { Line-On $_ }).Count) { $null = $stayOff.Add($n) }
             }
         }
@@ -997,10 +1055,29 @@ function Install {
             }
         }
     }
+    # Migrations: the old folder is emptied and removed, each kept leaf in it (a file, not a link) is written into the
+    # new folder unless that folder keeps its own (recorded, so -Uninstall removes it), and the old name's mods.txt
+    # lines go.
+    $drop = @{}
+    foreach ($g in $migrate) {
+        $oldRel = "$ModsRel/$($g.Old)"; $newRel = "$ModsRel/$($g.New)"
+        $clear.Add($oldRel)
+        $drop[$g.Old] = $g.New
+        $carried = New-Object Collections.Generic.List[string]
+        foreach ($leaf in $KeptLeaves) {
+            $src = Get-Item -LiteralPath (Game-Path "$oldRel/$leaf") -Force -ErrorAction SilentlyContinue
+            if (-not $src -or $src.PSIsContainer -or ($src.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { continue }
+            if (-not $accepted.Contains($g.New) -and (Test-Path -LiteralPath (Game-Path "$newRel/$leaf"))) { continue }
+            $writes["$newRel/$leaf"] = [IO.File]::ReadAllBytes($src.FullName)
+            $carried.Add($leaf)
+        }
+        $what = if ($carried.Count) { "carried $($carried -join ', ') over" } else { 'nothing to carry over' }
+        $notes.Add("migrated: $(Win $oldRel)\ -> $(Win $newRel)\ (the same mod under its new name; $what; the old folder is removed, its files this installer didn't write move into the backup)")
+    }
     # Recorded files: what this run writes, except an existing mods.txt it only edits (that one is handled by
     # mods_txt_added / mods_txt_sha256 and, the first time, a backup copy).
     $recorded = [string[]]@($writes.Keys)
-    $edit = Edit-ModsTxt $modsBefore $names.ToArray() $stayOff
+    $edit = Edit-ModsTxt $modsBefore $names.ToArray() $stayOff $drop
     $modsChanged = $writes.Contains($ModsTxtRel) -or -not (Same-Bytes $edit.Bytes $modsBefore)
     if ($modsChanged) { $writes[$ModsTxtRel] = $edit.Bytes }
 
