@@ -245,6 +245,45 @@ function Test-ModScope {
     if ($shown.Length -gt 40) { $shown = $shown.Substring(0, 40) + '...' }
     return "scope: '$shown' is not one of $($ModScopes -join ', ')"
 }
+
+# Mod descriptions and categories (spec-mod-manager-v2 categories.md). Category ids are case-sensitive; the first
+# listed is the mod's primary one. The verifier refuses an unknown id, so adding one needs an index schema bump.
+#   Test-ModDescription $x   -> $null when $x is 1-280 UTF-16 code units (.Length) of plain text, else
+#                               "description: <problem>"
+#   Test-ModCategories $x    -> $null when $x is an array of 1-3 distinct ids from $ModCategories, else
+#                               "categories: <problem>" or "categories[<i>]: <problem>"
+$ModCategories = @('gameplay', 'content', 'visuals', 'audio', 'ui', 'qol', 'tools', 'library', 'performance',
+    'multiplayer', 'localization', 'overhaul', 'bug-fixes', 'maps')
+function Test-ModDescription {
+    param([AllowNull()] [AllowEmptyString()] [object] $Description)
+    if ($Description -isnot [string]) { return 'description: missing or not a string' }
+    $s = [string] $Description
+    if ($s.Length -lt 1 -or $s.Length -gt 280) { return "description: must be 1 to 280 characters (has $($s.Length))" }
+    # Control, format (bidi overrides, zero-width) and line/paragraph separator characters, as index.ps1 -Reason.
+    if ($s -cmatch '[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]') { return 'description: must not contain control characters' }
+    # Any Unicode white space at either end (NBSP, U+3000 included), so an all-blank description is refused too.
+    if ($s -cne $s.Trim()) { return 'description: must not start or end with a space' }
+    return $null
+}
+function Test-ModCategories {
+    param([AllowNull()] [object] $Categories)
+    if ($Categories -isnot [array]) { return 'categories: missing or not an array' }
+    $n = $Categories.Count
+    if ($n -lt 1 -or $n -gt 3) { return "categories: must list 1 to 3 categories (has $n)" }
+    $seen = @()
+    for ($i = 0; $i -lt $n; $i++) {
+        $c = $Categories[$i]
+        if ($c -isnot [string]) { return "categories[$i]: not a string" }
+        if (-not ($ModCategories -ccontains $c)) {
+            $shown = [string] $c
+            if ($shown.Length -gt 40) { $shown = $shown.Substring(0, 40) + '...' }
+            return "categories[$i]: '$shown' is not one of $($ModCategories -join ', ') (categories.md)"
+        }
+        if ($seen -ccontains $c) { return "categories[$i]: '$c' is listed more than once" }
+        $seen += $c
+    }
+    return $null
+}
 # END modid
 
 $script:refusal = $null
