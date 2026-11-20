@@ -106,6 +106,7 @@
   Install-NNMods.exe, the folder holding the exe.
 .PARAMETER Mod
   Mod zips (<mod>-<version>.zip from the catalog) to install with it; several as -Mod a.zip,b.zip.
+  A zip whose mod.json scope is not one of client, host, host-plus, both is refused.
 .PARAMETER Yes
   Accepts the back-up-and-replace offer and the different-id replace without asking.
 .PARAMETER Ue4ssOn
@@ -227,6 +228,21 @@ function Test-ModDisplayName {
     if ($s -cmatch '[\x00-\x1F\x7F]') { return 'displayName must not contain control characters' }
     if ($s.StartsWith(' ') -or $s.EndsWith(' ')) { return 'displayName must not start or end with a space' }
     return $null
+}
+
+# Mod scopes (index-format.md, "scope"): who needs the mod installed. Case-sensitive, in the order messages use.
+#   client: works without the host; an unmodded host is fine.
+#   host: only the host needs it; unmodded clients still play. Nucleus keeps it dormant on clients.
+#   host-plus: the host needs it; clients who have it get the full experience, unmodded clients still play.
+#   both: the host and every client need it.
+#   Test-ModScope $x -> $null when $x is one of $ModScopes, else "scope: '<x>' is not one of client, host, host-plus, both"
+$ModScopes = @('client', 'host', 'host-plus', 'both')
+function Test-ModScope {
+    param([AllowNull()] [AllowEmptyString()] [object] $Scope)
+    if ($Scope -is [string] -and $ModScopes -ccontains $Scope) { return $null }
+    $shown = if ($null -eq $Scope) { '' } else { [string] $Scope }
+    if ($shown.Length -gt 40) { $shown = $shown.Substring(0, 40) + '...' }
+    return "scope: '$shown' is not one of $($ModScopes -join ', ')"
 }
 # END modid
 
@@ -715,7 +731,7 @@ function Load-Pack {
 # name, else the folder name>; Why = <why Id is $null> }. Bytes over $MaxModJson, not UTF-8, not a JSON object or
 # an id that doesn't normalize give Id $null (shown as "unknown id"). Never throws.
 function ModJson-Identity($bytes, [string] $folder) {
-    $r = @{ Id = $null; Label = $folder; Why = $null }
+    $r = @{ Id = $null; Label = $folder; Why = $null; Scope = $null }
     if ($bytes -isnot [byte[]]) { $r.Why = 'unreadable'; return $r }
     if ($bytes.Length -gt $MaxModJson) { $r.Why = "over $MaxModJson bytes"; return $r }
     $o = $null
@@ -728,6 +744,7 @@ function ModJson-Identity($bytes, [string] $folder) {
     $props = @($o.PSObject.Properties.Name)
     if ($props -ccontains 'displayName' -and $null -eq (Test-ModDisplayName $o.displayName)) { $r.Label = $o.displayName }
     elseif ($props -ccontains 'name' -and $o.name -is [string] -and $o.name -cmatch $NameRx) { $r.Label = $o.name }
+    if ($props -ccontains 'scope') { $r.Scope = $o.scope }
     $idv = if ($props -ccontains 'id') { $o.id } else { $null }
     $n = ConvertTo-ModId $idv
     $r.Id = $n.Id; $r.Why = $n.Error
@@ -829,6 +846,8 @@ function Load-Mods {
         if ($name) {
             $ident = ModJson-Identity $z["$ModsRel/$name/mod.json"] $name
             if (-not $ident.Id) { Refuse "$what`: its $ModsRel/$name/mod.json has no valid id ($($ident.Why))" }
+            $sc = Test-ModScope $ident.Scope
+            if ($sc) { Refuse "$what`: its $ModsRel/$name/mod.json field $sc" }
         }
         $mods.Add(@{ Zip = $leafName; Name = $name; Files = $z; Ident = $ident })
     }
