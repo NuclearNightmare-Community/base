@@ -1,9 +1,9 @@
 {
   "id": "nuclearnightmare-community.base",
   "name": "Nuclear Nightmare base pack",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "repo": "NuclearNightmare-Community/base",
-  "license": null,
+  "license": "MIT",
   "game": {
     "version": "V8.2.3",
     "build": "26601774"
