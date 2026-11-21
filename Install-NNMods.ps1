@@ -1,25 +1,31 @@
 <#
 .SYNOPSIS
-  Installs the Nuclear Nightmare base pack (pinned UE4SS + Nucleus) and mod zips into the game, or uninstalls them.
+  Installs the Nuclear Nightmare base pack (pinned UE4SS, Nucleus and the Mod Manager) and mod zips into the game,
+  or uninstalls them.
 .DESCRIPTION
   Run it from the extracted base pack (or pass -Pack), never from inside the game folder:
 
     powershell -ExecutionPolicy Bypass -File .\Install-NNMods.ps1 -GameDir "<folder that holds NuclearNightmare\>"
 
-  Before writing anything it checks the pack (the pinned UE4SS files, Nucleus), every -Mod zip and the game's
+  Before writing anything it checks the pack (the pinned UE4SS files, Nucleus, the Mod Manager), every -Mod zip and the game's
   NuclearNightmare\Binaries\Win64\ (W):
     fresh     no W\dwmapi.dll, no W\ue4ss\, no UE4SS files directly in W: every pack file is installed;
     existing  W\ue4ss\UE4SS.dll is the pinned build: only missing UE4SS files are added (settings, stock mods
-              and mods.txt are kept) and Nucleus is replaced only when absent or older. When W\dwmapi.dll is
+              and mods.txt are kept) and Nucleus and the Mod Manager are each replaced only when absent, older
+              or of unknown version (a newer one is kept). When W\dwmapi.dll is
               missing (UE4SS switched off, e.g. renamed to dwmapi.dll.off) it asks "Turn UE4SS back on?
               [y/N]" (-Ue4ssOn answers instead; -Yes does not): no leaves dwmapi.dll absent and installs the rest;
     conflict  another dwmapi.dll or UE4SS.dll, a ue4ss\ folder without UE4SS.dll, or UE4SS files directly in
               W: each is named on a "conflict:" line, and the script offers to move them into
               <game>\ue4ss-backup-<date>\ and install as fresh. Nothing changes unless the offer is accepted
               (-Yes, or answering y).
-  Then it installs the pack's NuclearNightmare\ files and the -Mod zips, puts "Nucleus : 1" first in
-  ue4ss\Mods\mods.txt and each mod's "<Name> : 1" above the comment lines before "Keybinds : 1", and records
-  what it did in <game>\nn-mods-install.json.
+  Then it installs the pack's NuclearNightmare\ files and the -Mod zips, puts "Nucleus : 1" first and
+  "ModManager : 1" right after it in ue4ss\Mods\mods.txt (both always on) and each mod's "<Name> : 1" above the
+  comment lines before "Keybinds : 1", and records what it did in <game>\nn-mods-install.json.
+
+  The Mod Manager (Mods\ModManager\) comes with the base pack, like Nucleus: a -Mod zip holding Mods\ModManager\
+  is refused ("ModManager comes with the base pack"). A Mod Manager an earlier run installed from a -Mod zip is
+  taken over without an id-conflict question; its state and settings stay.
 
   Different mod, same folder: when the pinned UE4SS is already there and a Mods\<Name>\ it replaces (a -Mod's
   folder, or Nucleus when it updates it) holds a mod.json with another id (ids compared ignoring case and the
@@ -81,29 +87,39 @@
   in one line, waits up to 30 s (checking every 3 s) and goes on once the exe is free; otherwise it refuses with
   that reason, never "the game is running".
 
-  Guided mode: started with no arguments at all (Install-NNMods.exe double-clicked), it asks instead:
+  Guided mode: started with no arguments at all, it installs the default pack (see -Pack) with no mods; it never
+  lists or reads zips beside it. It asks:
     1. the game folder: the Nuclear Nightmare (Steam app 2909110) folder from Steam's libraryfolders.vdf and
        appmanifest_2909110.acf (Steam's folder from HKCU\Software\Valve\Steam SteamPath, else
-       C:\Program Files (x86)\Steam), checked like -GameDir and shown for a y/N confirmation; when there is
-       none or the answer is no, a pasted path (surrounding quotes removed, checked like -GameDir, 3 tries);
-       when Steam's folder is in use by another program after the wait, it first asks "Try this folder again?
-       (y/N)" (up to 3 times);
-    2. when the game folder has nn-mods-install.json: i (install or update), u (uninstall) or q (quit);
-    3. the pack and mods from the folder holding the exe (the script's folder when run as the .ps1): exactly one
-       base-<version>.zip is -Pack, and every other *.zip with a ue4ss/Mods/<Name>/mod.json (the check -Mod makes;
-       Nucleus excepted) is a -Mod; it lists them and asks "Install? (y/N)".
-  Then it installs (or uninstalls) as with those arguments; output, refusals and exit codes are the same, plus
-  the guided lines. It ends with "Press Enter to close" and waits for Enter, unless stdin is redirected. Any
-  argument turns guided mode off, so scripts and tests never wait.
+       C:\Program Files (x86)\Steam), checked like -GameDir; when there is none, a pasted path (surrounding
+       quotes removed, checked like -GameDir, 3 tries; none given is a refusal); when Steam's folder is in use
+       by another program after the wait, it first asks "Try this folder again? (y/N)" (up to 3 times);
+    2. when the game folder has nn-mods-install.json: i (update), u (uninstall) or q (quit, exit 2); otherwise
+       "Install UE4SS, Nucleus and Mod Manager into <game folder>? (y/N)". No to a folder Steam named asks for
+       another folder (none given: declined, exit 2), then asks again; no to a pasted folder is declined.
+  Then it installs (or uninstalls) as with -GameDir; output, refusals and exit codes are the same, plus the
+  guided lines, and an install or update ends with "Done. Start the game from Steam.". It ends with "Press Enter
+  to close" and waits for Enter, unless stdin is redirected. Any argument turns guided mode off, so scripts and
+  tests never wait.
+  UI mode (Install-NNMods.exe's window; guided mode with NN_INSTALLER_UI=1 in the environment): the questions and
+  progress become protocol lines on stdout; every other line is a log line, and nothing waits for Enter:
+    NN:STEP <n>|3|<text>       each step: finding the game, confirm, installing / updating / uninstalling
+    NN:ASK <question>          a yes/no question (also the back-up, UE4SS-on and replace questions); answer y or n
+    NN:CHOOSE <question>       update, uninstall or quit; answer i, u or q
+    NN:FOLDER <question>       the game folder; answer a path, or an empty line for none
+    NN:RESULT ok|declined|refused <text>   exactly once, last; exit codes stay 0, 2 and 1
+  Each answer is one stdin line (UTF-8 in UI mode).
   Test hooks (environment variables, only for tools/release/tests/run-install-tests.ps1): NN_INSTALLER_TEST_STEAM
   replaces the Steam folder (the registry and the default path are then not read); NN_INSTALLER_TEST_WAIT=1 makes
   guided mode wait for Enter even when stdin is redirected; NN_INSTALLER_TEST_BUSY_WAIT=<0-30> shortens the wait
-  for an exe in use (seconds).
+  for an exe in use (seconds); NN_INSTALLER_TEST_NO_RESULT=1 leaves out the NN:RESULT line (the window's
+  "stopped unexpectedly" case).
 .PARAMETER GameDir
   The folder that holds NuclearNightmare\ (Steam: right-click the game > Manage > Browse local files).
 .PARAMETER Pack
-  The extracted base pack folder or its base-<version>.zip. Default: the folder holding this script; run as
-  Install-NNMods.exe, the folder holding the exe.
+  The extracted base pack folder or its base-<version>.zip. Default: the folder holding this script; run by
+  Install-NNMods.exe, the base pack the exe carries (it writes it to its temp folder and names it in
+  NN_INSTALLER_PACK; the exe's own folder is not used).
 .PARAMETER Mod
   Mod zips (<mod>-<version>.zip from the catalog) to install with it; several as -Mod a.zip,b.zip.
   A zip whose mod.json scope is not one of client, host, host-plus, both is refused.
@@ -139,6 +155,8 @@ $ErrorActionPreference = 'Stop'
 $Ue4ssOnGiven = $PSBoundParameters.ContainsKey('Ue4ssOn')
 # Guided mode: no arguments at all (Install-NNMods.exe double-clicked). Any argument keeps the command-line mode.
 $Guided = $PSBoundParameters.Count -eq 0 -and $args.Count -eq 0
+# UI mode: guided mode run by Install-NNMods.exe's window (or its -NoWindow), which reads the NN: protocol lines.
+$UiMode = $Guided -and "$env:NN_INSTALLER_UI" -ceq '1'
 
 # SHA-256 of the pinned UE4SS v3.0.1-1181-g83330635 files (base-pack/base.json; base-pack.ps1 checks they match).
 $PinnedDwmapi = '93b9431a5a4f32c675d269c5da1c9b3ec6f88552ec20c282ab435f411e9271fb'
@@ -170,6 +188,9 @@ $MaxModJson = 65536
 # The Mod Manager's folder and its state file (read only here; mods/mod-manager Scripts/state.lua): at most
 # $MaxMmState bytes, {"version":1,"off":[<folders the player turned off>],...}; .mm-bak is an interrupted write's copy.
 $MmName = 'ModManager'
+# The Mod Manager comes with the base pack, like Nucleus (its folder and id).
+$MmRel = "$ModsRel/$MmName"
+$MmId = 'nuclearnightmare-community.mod-manager'
 $MmStateRel = "$ModsRel/$MmName/state.json"
 $MaxMmState = 16384
 $MmFolderRx = '^[A-Za-z0-9_-]{1,64}\z'
@@ -483,7 +504,7 @@ function Line-On([string] $line) {
     $i = $line.IndexOf(':')
     $i -ge 0 -and ($line.Substring($i + 1) -replace '\s', '').StartsWith('1')
 }
-# Puts "Nucleus : 1" first (other Nucleus lines removed) and each name's "<Name> : 1" directly above the
+# Puts "Nucleus : 1" first and "ModManager : 1" second (other lines of either removed) and each name's "<Name> : 1" directly above the
 # comment lines that precede "Keybinds : 1" (at the end when there is none); a name in $off gets "<Name> : 0"
 # there instead and is not counted as added. $drop maps a migrated mod's old name to its new one: every line of the
 # old name is removed. Returns bytes, reports, added lines.
@@ -509,6 +530,18 @@ function Edit-ModsTxt([byte[]] $bytes, [string[]] $names, $off, [hashtable] $dro
         }
         for ($j = $idx.Count - 1; $j -ge 0; $j--) { $L.RemoveAt($idx[$j]) }
         $L.Insert(0, 'Nucleus : 1')
+    }
+    # "ModManager : 1" right after it (other ModManager lines removed): the base pack's, always on.
+    $idx = @(for ($i = 0; $i -lt $L.Count; $i++) { if ((Line-Name $L[$i]) -ieq $MmName) { $i } })
+    if (-not ($idx.Count -eq 1 -and $idx[0] -eq 1 -and $L[1].Trim() -ceq "$MmName : 1")) {
+        if ($idx.Count -eq 0) {
+            $added.Add("$MmName : 1"); $reports.Add("mods.txt: added ""$MmName : 1"" right after ""Nucleus : 1""")
+        } else {
+            $old = @($idx | ForEach-Object { $L[$_].Trim() }) -join '", "'
+            $reports.Add("mods.txt: ""$MmName : 1"" is now right after ""Nucleus : 1"" (was ""$old"")")
+        }
+        for ($j = $idx.Count - 1; $j -ge 0; $j--) { $L.RemoveAt($idx[$j]) }
+        $L.Insert(1, "$MmName : 1")
     }
     foreach ($name in $names) {
         $isOff = $null -ne $off -and $off.Contains($name)
@@ -773,15 +806,18 @@ function Busy-WaitSeconds {
     30
 }
 
-# The folder holding the installer. Install-NNMods.exe runs a temp copy of this script and names both
-# (NN_INSTALLER_EXE, NN_INSTALLER_SCRIPT): then it is the exe's folder, not the temp one.
-function Installer-Dir {
-    if ($env:NN_INSTALLER_EXE -and $env:NN_INSTALLER_SCRIPT -and $env:NN_INSTALLER_SCRIPT -eq $PSCommandPath) { return Full-Path (Split-Path -Parent $env:NN_INSTALLER_EXE) }
+# The default pack. Install-NNMods.exe runs a temp copy of this script (NN_INSTALLER_SCRIPT names it) and writes the
+# base pack it carries next to it (NN_INSTALLER_PACK): then that zip, never the exe's folder. Else this script's folder.
+function Default-Pack {
+    if ($env:NN_INSTALLER_SCRIPT -and $env:NN_INSTALLER_SCRIPT -eq $PSCommandPath) {
+        if (-not $env:NN_INSTALLER_PACK) { Refuse 'Install-NNMods.exe named no base pack (NN_INSTALLER_PACK); pass -Pack' }
+        return Full-Path $env:NN_INSTALLER_PACK
+    }
     Full-Path $PSScriptRoot
 }
 
 function Load-Pack {
-    $p = if ($Pack) { Full-Path $Pack } else { Installer-Dir }
+    $p = if ($Pack) { Full-Path $Pack } else { Default-Pack }
     $files = New-Object Collections.Specialized.OrderedDictionary ([StringComparer]::OrdinalIgnoreCase)
     if (Test-Path -LiteralPath $p -PathType Container) {
         if ((Is-Under $p $script:game) -or (Is-Under $script:game $p)) { Refuse "the pack folder and the game folder are the same or one is inside the other: $p, $($script:game)" }
@@ -810,19 +846,24 @@ function Load-Pack {
     $ue = $files["$Win64Rel/ue4ss/UE4SS.dll"]
     if ($null -eq $ue) { Refuse "the pack has no $Win64Rel/ue4ss/UE4SS.dll" }
     if ((Sha-Bytes $ue) -cne $PinnedUe4ssDll) { Refuse "the pack's $Win64Rel/ue4ss/UE4SS.dll (SHA-256 $(Sha-Bytes $ue)) is not the pinned UE4SS $PinnedUe4ss" }
-    foreach ($need in $ModsTxtRel, "$NucleusRel/mod.json", $NucleusPakRel) { if (-not $files.Contains($need)) { Refuse "the pack has no $need" } }
+    foreach ($need in $ModsTxtRel, "$NucleusRel/mod.json", $NucleusPakRel, "$MmRel/mod.json", "$MmRel/Scripts/main.lua") { if (-not $files.Contains($need)) { Refuse "the pack has no $need" } }
     $nm = $null
     try { $nm = (Utf8-Text $files["$NucleusRel/mod.json"] 'the pack''s Nucleus mod.json') | ConvertFrom-Json } catch { }
     if ($nm -isnot [Management.Automation.PSCustomObject]) { Refuse "the pack's $NucleusRel/mod.json is not a JSON object" }
     if ((ConvertTo-ModId $nm.id).Id -cne $CoreId) { Refuse "the pack's Nucleus mod.json id is not $CoreId" }
     if ($nm.version -isnot [string] -or $nm.version -cnotmatch $SemverRx) { Refuse "the pack's Nucleus mod.json version '$($nm.version)' is not semver" }
+    $mj = $null
+    try { $mj = (Utf8-Text $files["$MmRel/mod.json"] 'the pack''s Mod Manager mod.json') | ConvertFrom-Json } catch { }
+    if ($mj -isnot [Management.Automation.PSCustomObject]) { Refuse "the pack's $MmRel/mod.json is not a JSON object" }
+    if ((ConvertTo-ModId $mj.id).Id -cne $MmId) { Refuse "the pack's Mod Manager mod.json id is not $MmId" }
+    if ($mj.version -isnot [string] -or $mj.version -cnotmatch $SemverRx) { Refuse "the pack's Mod Manager mod.json version '$($mj.version)' is not semver" }
     $base = $null
     if ($null -ne $readme) {
         $first = ((Utf8-Text $readme 'the pack''s README.txt') -split "`r?`n")[0]
         if ($first -cmatch '^Nuclear Nightmare base pack (\S+)\s*\z') { $v = $Matches[1]; if ($v -cmatch $SemverRx) { $base = $v } }
     }
     if (-not $base) { Refuse "the pack's README.txt does not name its version (first line ""Nuclear Nightmare base pack <version>""): $p" }
-    @{ Path = $p; Files = $files; Nucleus = $nm.version; Base = $base }
+    @{ Path = $p; Files = $files; Nucleus = $nm.version; Mm = $mj.version; Base = $base }
 }
 
 # A mod.json's identity for the different-id check: @{ Id = <normalized id or $null>; Label = <displayName, else
@@ -858,6 +899,17 @@ function Game-ModIdentity([string] $name) {
     $b = $null
     try { $b = [IO.File]::ReadAllBytes($p) } catch { $b = $null }
     ModJson-Identity $b $name
+}
+# The version in the game's <rel>/mod.json (a base-owned folder: Nucleus or the Mod Manager): $null when the folder
+# is absent, 'unknown' when it has no readable semver version.
+function Installed-Version([string] $rel) {
+    $j = Game-Path "$rel/mod.json"
+    if (Test-Path -LiteralPath $j -PathType Leaf) {
+        try { $o = [IO.File]::ReadAllText($j) | ConvertFrom-Json; if ($o.version -is [string] -and $o.version -cmatch $SemverRx) { return $o.version } } catch { }
+        return 'unknown'
+    }
+    if (Test-Path -LiteralPath (Game-Path $rel)) { return 'unknown' }
+    $null
 }
 function Identity-Text($ident) {
     $id = if ($ident.Id) { $ident.Id } else { 'unknown id' }
@@ -938,6 +990,8 @@ function Load-Mods {
             if ($owner.ContainsKey($k.ToLowerInvariant())) { Refuse "$what and $($owner[$k.ToLowerInvariant()]) both hold $k" }
             $owner[$k.ToLowerInvariant()] = $leafName
         }
+        # The Mod Manager comes with the base pack (after the entry checks, so a zip holding its state is refused as such).
+        if ($name -ieq $MmName) { Refuse "$what holds $ModsRel/$name/; ModManager comes with the base pack" }
         if ($name -and -not $hasJson) { Refuse "$what has no $ModsRel/$name/mod.json" }
         if ($name -and -not $names.Add($name)) { Refuse "two -Mod zips hold the mod folder $name" }
         $ident = $null
@@ -991,11 +1045,13 @@ function Check-Ue4ss {
 }
 
 # Asks a y/N question: one stdin line when stdin is redirected, else a prompt. -Yes answers it unless -NoYes.
-function Ask-Accept([string] $question, [switch] $NoYes) {
+# UI mode: an "NN:ASK <Ui>" line (the window's Yes/No dialog), answered by one stdin line.
+function Ask-Accept([string] $question, [switch] $NoYes, [string] $Ui) {
     if ($Yes -and -not $NoYes) { Report 'answer: yes (-Yes)'; return $true }
     $answer = $null
     try {
-        if ([Console]::IsInputRedirected) { $answer = [Console]::In.ReadLine() }
+        if ($UiMode) { $answer = Ui-Ask 'ASK' $Ui }
+        elseif ([Console]::IsInputRedirected) { $answer = [Console]::In.ReadLine() }
         else { $answer = Read-Host $question }
     } catch { $answer = $null }
     $a = "$answer".Trim()
@@ -1016,7 +1072,7 @@ function Install {
     $mode = $chk.Mode
     $W = Game-Path $Win64Rel
     Report "game: $($script:game)"
-    Report "pack: base $($pk.Base) (Nucleus $($pk.Nucleus)) from $($pk.Path)"
+    Report "pack: base $($pk.Base) (Nucleus $($pk.Nucleus), Mod Manager $($pk.Mm)) from $($pk.Path)"
 
     $backup = $null; $items = @(); $oldModsTxt = $null
     if ($mode -ceq 'replaced') {
@@ -1031,23 +1087,23 @@ function Install {
         elseif ($items -contains 'Mods' -and (Test-Path -LiteralPath (Join-Path $W 'Mods\mods.txt') -PathType Leaf)) { $oldModsTxt = "$backup\Mods\mods.txt" }
         Report "why: the catalog's C++ mods (Nucleus first) are built against UE4SS $PinnedUe4ss and need exactly that build"
         Report "offer: move $(($items | ForEach-Object { "Win64\$_" }) -join ', ') into $(Join-Path $script:game $backup)\ (put back by -Uninstall), then install the pinned UE4SS"
-        if (-not (Ask-Accept 'Back up and replace? [y/N]')) { Report 'declined: nothing was changed'; Leave 2 }
+        if (-not (Ask-Accept 'Back up and replace? [y/N]' -Ui "Another UE4SS or mod loader is in the game folder (see the log). Move it into $backup next to NuclearNightmare and install the pinned UE4SS? Uninstalling puts it back.")) { Decline }
     }
     $turnOn = $true
     if ($chk.SwitchedOff) {
         Report 'ue4ss: the pinned UE4SS is installed but switched off (no Win64\dwmapi.dll)'
         if ($null -ne $on) { $turnOn = $on; Report "answer: $(if ($on) { 'yes' } else { 'no' }) (-Ue4ssOn $Ue4ssOn)" }
-        else { $turnOn = Ask-Accept 'Turn UE4SS back on? [y/N]' -NoYes }
+        else { $turnOn = Ask-Accept 'Turn UE4SS back on? [y/N]' -NoYes -Ui 'UE4SS is installed but switched off (no dwmapi.dll). Turn it back on? With No, the game starts without mods.' }
     }
 
-    # The installed Nucleus (existing mode): $null (none), 'unknown' or its version.
-    $have = $null
-    if ($mode -ceq 'existing') {
-        $nj = Game-Path "$NucleusRel/mod.json"
-        if (Test-Path -LiteralPath $nj -PathType Leaf) {
-            try { $o = [IO.File]::ReadAllText($nj) | ConvertFrom-Json; if ($o.version -is [string] -and $o.version -cmatch $SemverRx) { $have = $o.version } else { $have = 'unknown' } } catch { $have = 'unknown' }
-        } elseif (Test-Path -LiteralPath (Game-Path $NucleusRel)) { $have = 'unknown' }
-    }
+    # The installed Nucleus and Mod Manager (existing mode): $null (none), 'unknown' or its version.
+    $have = $null; $haveMm = $null
+    if ($mode -ceq 'existing') { $have = Installed-Version $NucleusRel; $haveMm = Installed-Version $MmRel }
+    # Base-owned folders this run updates (absent, older or unknown): Nucleus and the Mod Manager.
+    $updNuc = $null -ne $have -and ($have -ceq 'unknown' -or (Compare-Semver $have $pk.Nucleus) -lt 0)
+    $updMm = $null -ne $haveMm -and ($haveMm -ceq 'unknown' -or (Compare-Semver $haveMm $pk.Mm) -lt 0)
+    # A Mod Manager an earlier run installed from a -Mod zip (its mod.json recorded) is taken over: no id question.
+    $mmTaken = $prior -and (@($prior.files) -icontains "$MmRel/mod.json")
 
     # Different id (mod-ids.md, "Collisions"): a Mods\<Name>\ this run replaces whose mod.json names another id
     # (compared through ConvertTo-ModId; unreadable, over 64 KiB or not normalizable counts as another id). Only in
@@ -1058,9 +1114,8 @@ function Install {
         $clash = New-Object Collections.Generic.List[string]
         $clashNames = New-Object Collections.Generic.List[string]
         $checks = New-Object Collections.Generic.List[object]
-        if ($null -ne $have -and ($have -ceq 'unknown' -or (Compare-Semver $have $pk.Nucleus) -lt 0)) {
-            $checks.Add(@{ Name = 'Nucleus'; What = 'the base pack'; Ident = @{ Id = $CoreId; Label = 'Nucleus' } })
-        }
+        if ($updNuc) { $checks.Add(@{ Name = 'Nucleus'; What = 'the base pack'; Ident = @{ Id = $CoreId; Label = 'Nucleus' } }) }
+        if ($updMm -and -not $mmTaken) { $checks.Add(@{ Name = $MmName; What = 'the base pack'; Ident = @{ Id = $MmId; Label = $MmName } }) }
         foreach ($m in $mods) { if ($m.Name) { $checks.Add(@{ Name = $m.Name; What = "-Mod $($m.Zip)"; Ident = $m.Ident }) } }
         foreach ($c in $checks) {
             $old = Game-ModIdentity $c.Name
@@ -1072,7 +1127,7 @@ function Install {
             foreach ($l in $clash) { Report $l }
             $which = if ($clash.Count -eq 1) { 'that folder' } else { 'those folders' }
             Report "offer: replace $which; the files there that this installer didn't write move into the backup folder (put back by -Uninstall)"
-            if (-not (Ask-Accept 'Replace the other mod? [y/N]')) { Refuse 'a mod folder holds a different mod (see id-conflict); nothing was changed' }
+            if (-not (Ask-Accept 'Replace the other mod? [y/N]' -Ui "A mod folder holds a different mod (see the id-conflict lines in the log). Replace it? Its files move into the backup folder; uninstalling puts them back.")) { Refuse 'a mod folder holds a different mod (see id-conflict); nothing was changed' }
             foreach ($n in $clashNames) { $null = $accepted.Add($n) }
         }
     }
@@ -1097,13 +1152,15 @@ function Install {
     $clear = New-Object Collections.Generic.List[string]
     $notes = New-Object Collections.Generic.List[string]
     $nucleusFiles = @($pk.Files.Keys | Where-Object { $_.StartsWith("$NucleusRel/", $Ci) -or $_ -ieq $NucleusPakRel })
+    $mmFiles = @($pk.Files.Keys | Where-Object { $_.StartsWith("$MmRel/", $Ci) })
     if ($mode -cne 'existing') {
         foreach ($k in @($pk.Files.Keys)) { $writes[$k] = $pk.Files[$k] }
         $notes.Add("nucleus: installed $($pk.Nucleus)")
+        $notes.Add("modmanager: installed $($pk.Mm)")
     } else {
         $missing = 0
         foreach ($k in @($pk.Files.Keys)) {
-            if ($nucleusFiles -contains $k -or -not $k.StartsWith("$Win64Rel/", $Ci)) { continue }
+            if ($nucleusFiles -contains $k -or $mmFiles -contains $k -or -not $k.StartsWith("$Win64Rel/", $Ci)) { continue }
             if (-not $turnOn -and $k -ieq "$Win64Rel/dwmapi.dll") { continue }
             if (-not (Test-Path -LiteralPath (Game-Path $k))) { $writes[$k] = $pk.Files[$k]; $missing++ }
         }
@@ -1112,15 +1169,20 @@ function Install {
             if ($turnOn) { $notes.Add('ue4ss: turned back on (wrote the pack''s Win64\dwmapi.dll)') }
             else { $notes.Add('ue4ss: left off; the game starts without mods until Win64\dwmapi.dll is back') }
         }
-        if ($null -eq $have) {
-            foreach ($k in $nucleusFiles) { $writes[$k] = $pk.Files[$k] }
-            $notes.Add("nucleus: installed $($pk.Nucleus)")
-        } elseif ($have -ceq 'unknown' -or (Compare-Semver $have $pk.Nucleus) -lt 0) {
-            $clear.Add($NucleusRel)
-            foreach ($k in $nucleusFiles) { $writes[$k] = $pk.Files[$k] }
-            $notes.Add("nucleus: updated $have -> $($pk.Nucleus)")
-        } else {
-            $notes.Add("nucleus: kept $have (the pack has $($pk.Nucleus))")
+        # The Nucleus rule, for Nucleus and the Mod Manager: install when absent, update when older or unknown (the
+        # folder emptied first, its player data kept), keep when the same or newer.
+        foreach ($b in @(@{ Label = 'nucleus'; Rel = $NucleusRel; Have = $have; Upd = $updNuc; Want = $pk.Nucleus; Files = $nucleusFiles },
+                @{ Label = 'modmanager'; Rel = $MmRel; Have = $haveMm; Upd = $updMm; Want = $pk.Mm; Files = $mmFiles })) {
+            if ($null -eq $b.Have) {
+                foreach ($k in $b.Files) { $writes[$k] = $pk.Files[$k] }
+                $notes.Add("$($b.Label): installed $($b.Want)")
+            } elseif ($b.Upd) {
+                $clear.Add($b.Rel)
+                foreach ($k in $b.Files) { $writes[$k] = $pk.Files[$k] }
+                $notes.Add("$($b.Label): updated $($b.Have) -> $($b.Want)")
+            } else {
+                $notes.Add("$($b.Label): kept $($b.Have) (the pack has $($b.Want))")
+            }
         }
     }
     # mods.txt as it is before this run's edit (a -Mod zip never holds mods.txt).
@@ -1502,18 +1564,43 @@ function Uninstall {
 
 # --- guided mode (no arguments) ------------------------------------------------------------------------
 $SteamAppId = '2909110'
+$script:guidedEnd = $null    # 'installed' or 'uninstalled' once guided mode finished its work
+$script:resultSent = $false
 
-# Guided mode only: "Press Enter to close" and wait, so a double-clicked exe's window stays open. Never waits
-# when stdin is redirected (NN_INSTALLER_TEST_WAIT=1, for tests only, waits anyway).
+# UI mode (Install-NNMods.exe's window): protocol lines on stdout, answers on stdin.
+function Ui-Step([int] $n, [string] $text) { if ($UiMode) { Report "NN:STEP $n|3|$text" } }
+# One protocol question; the answer is the next stdin line ($null at the end of input).
+function Ui-Ask([string] $kind, [string] $question) {
+    Report "NN:$kind $($question -replace '[\r\n]+', ' ')"
+    # A byte order mark can precede the first answer (.NET Framework's stdin writer for a UTF-8 console writes one).
+    try { $l = [Console]::In.ReadLine() } catch { return $null }
+    if ($null -ne $l) { $l = $l.TrimStart([char]0xFEFF) }
+    $l
+}
+# "NN:RESULT <kind> <text>", exactly once (NN_INSTALLER_TEST_NO_RESULT=1 leaves it out, for the launcher's tests).
+function Ui-Result([string] $kind, [string] $text) {
+    if (-not $UiMode -or $script:resultSent) { return }
+    $script:resultSent = $true
+    if ("$env:NN_INSTALLER_TEST_NO_RESULT" -ceq '1') { return }
+    Report "NN:RESULT $kind $($text -replace '[\r\n]+', ' ')"
+}
+
+# Guided mode only: "Press Enter to close" and wait, so a console window started by a double-click stays open.
+# Never waits in UI mode or when stdin is redirected (NN_INSTALLER_TEST_WAIT=1, for tests only, waits anyway).
 function Wait-Close {
-    if (-not $Guided) { return }
+    if (-not $Guided -or $UiMode) { return }
     $redirected = $true
     try { $redirected = [Console]::IsInputRedirected } catch { }
     if ($redirected -and $env:NN_INSTALLER_TEST_WAIT -cne '1') { return }
     Report 'Press Enter to close'
     try { $null = [Console]::In.ReadLine() } catch { }
 }
-function Leave([int] $c) { Wait-Close; exit $c }
+function Leave([int] $c) {
+    if ($c -eq 2) { Ui-Result 'declined' 'Nothing was changed.' }
+    Wait-Close
+    exit $c
+}
+function Decline { Report 'declined: nothing was changed'; Leave 2 }
 
 # One line typed for a guided-mode question; $null at the end of input. Redirected stdin: the question is printed.
 function Ask-Line([string] $question) {
@@ -1523,6 +1610,13 @@ function Ask-Line([string] $question) {
     } catch { return $null }
 }
 function Is-Yes($answer) { $a = "$answer".Trim(); $a -ieq 'y' -or $a -ieq 'yes' }
+# The guided questions, as console prompts or (UI mode) protocol lines.
+function Ask-YesNo([string] $question) {
+    if ($UiMode) { return Is-Yes (Ui-Ask 'ASK' $question) }
+    Is-Yes (Ask-Line "$question (y/N)")
+}
+function Ask-Folder([string] $console, [string] $ui) { if ($UiMode) { Ui-Ask 'FOLDER' $ui } else { Ask-Line $console } }
+function Ask-Choice([string] $console, [string] $ui) { if ($UiMode) { Ui-Ask 'CHOOSE' $ui } else { Ask-Line $console } }
 
 # A Steam text file (at most 1 MB), or $null.
 function Read-SteamFile([string] $path) {
@@ -1580,6 +1674,7 @@ function Try-Game([string] $dir) {
         return $false
     }
 }
+# The game folder from Steam's library files ('steam'), else a pasted one ('picked').
 function Choose-Game {
     $found = Find-SteamGame
     if ($found.Count) {
@@ -1588,88 +1683,88 @@ function Choose-Game {
         $ok = Try-Game $g
         # Busy (another program holds the exe): offer to try the same folder again, up to 3 times.
         for ($r = 1; -not $ok -and $script:busy -and $r -le 3; $r++) {
-            if (-not (Is-Yes (Ask-Line 'Try this folder again? (y/N)'))) { break }
+            if (-not (Ask-YesNo 'Try this folder again?')) { break }
             Report 'answer: try again'
             $ok = Try-Game $g
         }
-        if ($ok) {
-            if (Is-Yes (Ask-Line 'Is this the game folder? (y/N)')) { Report 'answer: yes'; return }
-        }
+        if ($ok) { return 'steam' }
     } else {
         Report "Steam doesn't list Nuclear Nightmare (app $SteamAppId) in its library files ($(Steam-Root))"
     }
+    Pick-Folder
+    'picked'
+}
+# A pasted game folder (surrounding quotes removed, checked like -GameDir, 3 tries). None given: refused, or with
+# -Declinable (another folder than the one Steam named) declined.
+function Pick-Folder([switch] $Declinable) {
     for ($i = 1; $i -le 3; $i++) {
-        $a = Ask-Line 'Paste the game folder, the one that holds NuclearNightmare\ (in Steam: right-click the game > Manage > Browse local files), then press Enter'
-        if ($null -eq $a) { Refuse 'no game folder given' }
-        $a = $a.Trim()
+        $a = Ask-Folder 'Paste the game folder, the one that holds NuclearNightmare\ (in Steam: right-click the game > Manage > Browse local files), then press Enter' `
+            'Choose the game folder: the one that holds NuclearNightmare (in Steam: right-click the game > Manage > Browse local files).'
+        $a = "$a".Trim()
         if ($a.Length -ge 2 -and (($a[0] -eq '"' -and $a[-1] -eq '"') -or ($a[0] -eq "'" -and $a[-1] -eq "'"))) { $a = $a.Substring(1, $a.Length - 2).Trim() }
-        if (-not $a) { Refuse 'no game folder given' }
+        if (-not $a) { if ($Declinable) { Decline }; Refuse 'no game folder given' }
         if (Try-Game $a) { Report "game folder: $($script:game)"; return }
     }
     Refuse 'no usable game folder after 3 tries'
 }
-# 'mod' for a mod zip (a ue4ss/Mods/<Name>/mod.json entry, the check -Mod makes), else why it is skipped.
-function Mod-ZipKind([string] $path) {
-    try { $z = [IO.Compression.ZipFile]::OpenRead($path) } catch { return 'not a readable zip' }
-    try {
-        foreach ($e in $z.Entries) {
-            $n = $e.FullName
-            if (-not $n.StartsWith("$ModsRel/", $Ci)) { continue }
-            $segs = $n.Substring($ModsRel.Length + 1).Split('/')
-            if ($segs.Count -eq 2 -and $segs[1] -ieq 'mod.json') {
-                if ($segs[0] -ieq 'Nucleus') { return 'Nucleus comes with the base pack' }
-                return 'mod'
-            }
-        }
-    } finally { $z.Dispose() }
-    "not a mod zip: no $ModsRel/<Name>/mod.json"
-}
-# -Pack and -Mod from the zips next to the installer.
-function Find-Zips {
-    $dir = Installer-Dir
-    Report "zips from: $dir"
-    $zips = @(Get-ChildItem -LiteralPath $dir -File -Force | Where-Object { $_.Extension -ieq '.zip' } | Sort-Object Name)
-    $packs = @($zips | Where-Object { $_.Name -cmatch $PackZipRx })
-    if (-not $packs.Count) { Refuse "no base-<version>.zip in $dir; put the base pack zip in the same folder as Install-NNMods.exe and start it again" }
-    if ($packs.Count -gt 1) { Refuse "more than one base pack in $dir ($(($packs | ForEach-Object { $_.Name }) -join ', ')); keep only the one to install and start it again" }
-    $script:Pack = $packs[0].FullName
-    $mods = New-Object Collections.Generic.List[string]
-    foreach ($z in $zips) {
-        if ($z.Name -cmatch $PackZipRx) { continue }
-        $kind = Mod-ZipKind $z.FullName
-        if ($kind -ceq 'mod') { $mods.Add($z.FullName) } else { Report "skipped: $($z.Name) ($kind)" }
-    }
-    $script:Mod = [string[]]$mods.ToArray()
-}
+# Installs the default pack (no mods: zips beside the installer are never read), or updates or uninstalls it.
 function Guided {
     Report 'Nuclear Nightmare mod installer (no arguments given: guided mode)'
-    Choose-Game
-    if (Test-Path -LiteralPath (Join-Path $script:game $StateName)) {
-        Report "This game folder already has mods from this installer ($StateName)."
-        $a = "$(Ask-Line 'Type i to install or update, u to uninstall, q to quit (i/u/q)')".Trim()
-        if ($a -ieq 'u' -or $a -ieq 'uninstall') { Report 'answer: uninstall'; Uninstall; return }
-        if (-not ($a -ieq 'i' -or $a -ieq 'install')) { Report 'declined: nothing was changed'; Leave 2 }
-        Report 'answer: install'
+    Ui-Step 1 'Finding the game'
+    $how = Choose-Game
+    while ($true) {
+        Ui-Step 2 'Confirm'
+        if (Test-Path -LiteralPath (Join-Path $script:game $StateName)) {
+            Report "This game folder already has mods from this installer ($StateName)."
+            $a = "$(Ask-Choice 'Type i to update, u to uninstall, q to quit (i/u/q)' "Mods from this installer are already in $($script:game). Update them, uninstall them, or cancel?")".Trim()
+            if ($a -ieq 'u' -or $a -ieq 'uninstall') {
+                Report 'answer: uninstall'
+                Ui-Step 3 'Uninstalling'
+                Uninstall
+                $script:guidedEnd = 'uninstalled'
+                return
+            }
+            if (-not ($a -ieq 'i' -or $a -ieq 'install' -or $a -ieq 'update')) { Decline }
+            Report 'answer: update'
+            Ui-Step 3 'Updating'
+            break
+        }
+        if (Ask-YesNo "Install UE4SS, Nucleus and Mod Manager into $($script:game)?") {
+            Report 'answer: yes'
+            Ui-Step 3 'Installing'
+            break
+        }
+        # No: another folder than the one Steam named (none given: declined); no to a pasted folder declines.
+        if ($how -cne 'steam') { Decline }
+        Report 'answer: no'
+        $how = 'picked'
+        Pick-Folder -Declinable
     }
-    Find-Zips
-    Report "will install into: $($script:game)"
-    Report "  base pack: $(Split-Path -Leaf $script:Pack)"
-    foreach ($m in $script:Mod) { Report "  mod: $(Split-Path -Leaf $m)" }
-    if (-not $script:Mod.Count) { Report '  no mod zips found, only the base pack' }
-    if (-not (Is-Yes (Ask-Line 'Install? (y/N)'))) { Report 'declined: nothing was changed'; Leave 2 }
-    Report 'answer: yes'
+    $script:GameDir = $script:game
     Install
+    $script:guidedEnd = 'installed'
 }
 
 $code = 1
 try {
     Add-Type -AssemblyName System.IO.Compression
     Add-Type -AssemblyName System.IO.Compression.FileSystem
+    if ($UiMode) {
+        # UTF-8 both ways with the window (paths may hold any character); best effort.
+        try { [Console]::OutputEncoding = New-Object Text.UTF8Encoding($false) } catch { }
+        try { [Console]::InputEncoding = New-Object Text.UTF8Encoding($false) } catch { }
+    }
     if ($Guided) { Guided } elseif ($Uninstall) { Uninstall } else { Install }
     $code = 0
 } catch {
-    if ($script:refusal) { Report "refused: $($script:refusal)" }
-    else { Report "refused: unexpected failure: $($_.Exception.Message)" }
+    $why = if ($script:refusal) { $script:refusal } else { "unexpected failure: $($_.Exception.Message)" }
+    Report "refused: $why"
+    Ui-Result 'refused' $why
+}
+if ($code -eq 0 -and $script:guidedEnd -ceq 'installed') {
+    if ($UiMode) { Ui-Result 'ok' 'Done. Start the game from Steam.' } else { Report 'Done. Start the game from Steam.' }
+} elseif ($code -eq 0 -and $script:guidedEnd -ceq 'uninstalled') {
+    Ui-Result 'ok' 'Uninstalled.'
 }
 Wait-Close
 exit $code

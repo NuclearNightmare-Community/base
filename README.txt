@@ -9,14 +9,54 @@ The base pack every mod in the Nuclear Nightmare mod catalog needs. It holds:
   (https://github.com/UE4SS-RE/RE-UE4SS/releases), with its stock mods,
   BPModLoaderMod enabled;
 - Nucleus {{NUCLEUS_VERSION}}, the shared core the catalog's mods are built on;
+- the Mod Manager {{MODMANAGER_VERSION}}, which adds Manage Mods to the game's
+  title screen (turn mods on or off, change their settings);
 - the installer Install-NNMods.ps1, this README and UE4SS's license
   (LICENSES/UE4SS-LICENSE.txt).
 
-The same installer also comes as Install-NNMods.exe, a separate download
-next to this zip on the release page (see 1a below).
-
 It is made for game version {{GAME}}. After a game update, wait for a base
 pack made for the new version.
+
+
+0. The easy way: Install-NNMods.exe
+-----------------------------------
+Install-NNMods.exe is the one download you need: it carries this whole base
+pack inside. Close the game, then double-click Install-NNMods.exe (from your
+Downloads folder or anywhere else). A window opens:
+
+- It finds the game through Steam (or asks you to choose the game folder,
+  the one that holds NuclearNightmare\).
+- It asks "Install UE4SS, Nucleus and Mod Manager into <game folder>?".
+  Yes installs; No lets you choose another folder, or stops with "Nothing
+  was changed".
+- It shows each step, the time so far and every line it writes, and ends
+  with "Done. Start the game from Steam." Then start the game from Steam as
+  usual: Manage Mods is on the title screen.
+- Run it again later to update or uninstall: when the game already has mods
+  from it, it offers Update, Uninstall or Cancel.
+- If another UE4SS or mod loader is in the way, it asks before moving it
+  into a backup folder (see "1. Install" below).
+
+The window never installs mod zips: it ignores any zip lying next to it.
+Install mods with -Mod (section 2). The "Open log
+folder" button opens %LOCALAPPDATA%\nn-mods-installer\, which holds
+installer.log, the log of the last run.
+
+It is not code-signed (signing costs money), so Windows warns before it
+runs. Downloaded with a browser, Windows shows "Open File - Security
+Warning: The publisher could not be verified" (Unknown Publisher): click
+"Run". Where SmartScreen checks it, Windows may say "Windows protected your
+PC" instead: click "More info", then "Run anyway".
+Antivirus programs may also flag it by mistake, as happens to small
+unsigned programs; then use Install-NNMods.ps1 from this zip, which stays
+the documented way (section 1). Compare Install-NNMods.exe's SHA-256 with
+the one on the release page before running it; in PowerShell:
+
+    Get-FileHash .\Install-NNMods.exe -Algorithm SHA256
+
+(This README is inside the exe, so it can't name the exe's own SHA-256.)
+If the release page has no Install-NNMods.exe, use Install-NNMods.ps1
+(section 1).
 
 
 1. Install
@@ -32,7 +72,11 @@ your game folder between the quotes:
 
 "-ExecutionPolicy Bypass" lets Windows run this one script for this one run;
 it changes no setting. Install-NNMods.ps1 is a plain text file: open it in
-Notepad to read what it does. It refuses a pack whose UE4SS isn't the pinned
+Notepad to read what it does. Its SHA-256:
+
+    Install-NNMods.ps1   SHA-256 {{SCRIPT_SHA256}}
+
+It refuses a pack whose UE4SS isn't the pinned
 build; it can't tell whether this zip was altered, so compare the zip's
 SHA-256 with the one on the release page first. Before it writes anything it
 checks the game's
@@ -41,7 +85,7 @@ NuclearNightmare\Binaries\Win64\ folder:
 - No UE4SS there: it installs everything.
 - This exact UE4SS build already there: it keeps it, with your settings,
   stock mods and mods.txt, adds only missing UE4SS files, and installs or
-  updates Nucleus (a newer Nucleus is kept).
+  updates Nucleus and the Mod Manager (a newer one is kept).
 - This exact UE4SS build there but switched off (no dwmapi.dll, for example
   renamed to dwmapi.dll.off): it asks "Turn UE4SS back on? [y/N]". y puts
   this pack's dwmapi.dll back; anything else leaves UE4SS off, installs the
@@ -58,21 +102,24 @@ NuclearNightmare\Binaries\Win64\ folder:
   other answer changes nothing. -Yes accepts without asking.
 
 When this exact UE4SS was already there, it edits ue4ss\Mods\mods.txt
-instead of replacing it: "Nucleus : 1" becomes the first line and your own
-lines stay. Otherwise it writes this pack's mods.txt; after a back-up-and-
+instead of replacing it: "Nucleus : 1" becomes the first line, "ModManager :
+1" the second, and your own lines stay. Otherwise it writes this pack's
+mods.txt; after a back-up-and-
 replace, your old mods.txt (with your old mod lines) is in the backup folder
 under ue4ss\Mods\, and the installer says so.
 
 It never overwrites or deletes a file it didn't install. Before it writes
 over a file that is already there (a pak with the same name, an older or
-unknown Nucleus, a mod folder you install again with -Mod, the mods.txt it
-edits), it moves your file into the backup folder ue4ss-backup-<date>\, at
+unknown Nucleus or Mod Manager, a mod folder you install again with -Mod,
+the mods.txt it edits), it moves your file into the backup folder
+ue4ss-backup-<date>\, at
 the same path under NuclearNightmare\, and prints a "backup: moved" line
 for it. The backup folder is made only when something is moved; a later run
 uses the same one. Files an earlier run of the installer wrote are simply
 replaced.
 
-If a mod folder it installs (ue4ss\Mods\<Name>\, Nucleus included) already
+If a mod folder it installs (ue4ss\Mods\<Name>\, Nucleus and ModManager
+included) already
 holds a different mod, one whose mod.json has another id, it stops before
 writing anything and names both mods. Answer y to replace it: the old folder
 moves to the backup folder and comes back on uninstall. Any other answer
@@ -84,42 +131,25 @@ nn-mods-install.json, next to NuclearNightmare\; leave that file there, the
 uninstall needs it. The last line says done (exit code 0), "refused:
 <reason>" (exit code 1) or "declined: nothing was changed" (exit code 2).
 
+Install-NNMods.ps1 run without arguments asks its way through the same steps
+as the exe's window (in the console) and installs the pack from its own
+folder, with no mods.
 
-1a. The installer as an .exe
-----------------------------
-Install-NNMods.exe is the same installer for those who prefer not to run a
-script: it carries this exact Install-NNMods.ps1 inside and runs it with
-Windows PowerShell, so it takes the same parameters, prints the same lines
-and returns the same exit codes. It is a separate download on the release
-page, not part of this zip.
 
-The easy way: put Install-NNMods.exe, this zip (not extracted) and the mod
-zips into one folder and double-click Install-NNMods.exe. Started without
-arguments, it finds the game through Steam (or asks you to paste the game
-folder), lists the base pack and the mod zips it found in its folder, and
-asks before installing. When the game already has an install from it, it
-offers to install/update, uninstall or quit. It waits for Enter before its
-window closes. (Install-NNMods.ps1 run without arguments does the same with
-the zips in its own folder.)
-
-From PowerShell or a Command Prompt, with arguments, it works exactly as the
-script. Put it into this extracted folder and run, in that folder:
+1a. Install-NNMods.exe from the command line
+--------------------------------------------
+From PowerShell or a Command Prompt, with arguments, Install-NNMods.exe works
+exactly as the script: it carries this exact Install-NNMods.ps1 inside and
+runs it with Windows PowerShell, so it takes the same parameters, prints the
+same lines and returns the same exit codes. Without -Pack it installs the
+base pack it carries (never the files next to it):
 
     .\Install-NNMods.exe -GameDir "<game folder>"
+    .\Install-NNMods.exe -GameDir "<game folder>" -Mod "<path to the mod zip>"
+    .\Install-NNMods.exe -GameDir "<game folder>" -Uninstall
 
-(-Mod, -Yes, -Ue4ssOn and -Uninstall work as below.) Kept anywhere else, it needs
--Pack "<path to the base zip or the extracted folder>".
-
-It is not code-signed (signing costs money), so Windows SmartScreen may say
-"Windows protected your PC": click "More info", then "Run anyway".
-Antivirus programs may also flag it by mistake, as happens to small
-unsigned programs; then use Install-NNMods.ps1, which stays the documented
-way. Compare the files with the SHA-256 values before running either:
-
-    Install-NNMods.ps1   SHA-256 {{SCRIPT_SHA256}}
-    Install-NNMods.exe   {{INSTALLER_EXE}}
-
-In PowerShell: Get-FileHash .\Install-NNMods.exe -Algorithm SHA256
+(-Mod, -Yes, -Ue4ssOn and -Uninstall work as below; -Pack "<path to a base
+zip or an extracted base pack folder>" installs that pack instead.)
 
 
 2. Installing and enabling a mod
@@ -132,7 +162,13 @@ It installs the mod's files and adds the mod's line, <Name> : 1, to mods.txt
 above the comment lines before "Keybinds : 1". Run it again for later mods;
 the base pack's files already in place are kept. A mod whose zip puts no
 folder under ue4ss\Mods\ (paks only) needs no mods.txt line. To turn a mod
-off, change its 1 to 0 in mods.txt.
+off, change its 1 to 0 in mods.txt. The exe takes -Mod the same way:
+
+    .\Install-NNMods.exe -GameDir "<game folder>" -Mod "<path to the mod zip>"
+
+A mod zip holding ue4ss\Mods\Nucleus\ or ue4ss\Mods\ModManager\ is refused:
+both come with the base pack. A Mod Manager you installed earlier from its
+own zip is taken over by the base pack, with its state and settings kept.
 
 Installing a mod again or updating it keeps your choices and settings:
 
@@ -217,18 +253,19 @@ b. If you kept a matching UE4SS in a, first copy its
    own NuclearNightmare\ folder merges into the game's, and every file lands
    in its place. Let it replace files when asked.
 
-   The shipped ue4ss\Mods\mods.txt already lists Nucleus first. If you
-   copied your old mods.txt aside, add your own mod lines from it back into
-   the new one, above "Keybinds : 1", with "Nucleus : 1" staying the first
-   line.
+   The shipped ue4ss\Mods\mods.txt already lists Nucleus first and
+   ModManager second. If you copied your old mods.txt aside, add your own
+   mod lines from it back into the new one, above "Keybinds : 1", with
+   "Nucleus : 1" and "ModManager : 1" staying the first two lines.
 
 c. To enable a mod, extract its zip the same way, into the folder that holds
    NuclearNightmare\. Then open
    NuclearNightmare\Binaries\Win64\ue4ss\Mods\mods.txt in a text editor and
    add the mod's line, <Name> : 1, above the line "Keybinds : 1" (never at
    the end). <Name> is the folder name the mod's zip puts under ue4ss\Mods\.
-   Nucleus stays the first line. For example:
+   Nucleus stays the first line, ModManager the second. For example:
        Nucleus : 1
+       ModManager : 1
        ...
        MyMod : 1
        ; Built-in keybinds, do not move up!
@@ -252,8 +289,9 @@ https://github.com/UE4SS-RE/RE-UE4SS/issues/1035). The UE4SS maintainers say
 the only fix is paid code signing. The UE4SS files in this pack are byte for
 byte those of the official release, which you can download from
 https://github.com/UE4SS-RE/RE-UE4SS/releases and compare, except
-ue4ss\Mods\mods.txt, which differs only by the added first line
-"Nucleus : 1". The SHA-256 of every file in this zip except this README is
+ue4ss\Mods\mods.txt, which differs only by the added first two lines
+"Nucleus : 1" and "ModManager : 1". The SHA-256 of every file in this zip
+except this README is
 listed below; in PowerShell:
     Get-FileHash <file> -Algorithm SHA256
 
