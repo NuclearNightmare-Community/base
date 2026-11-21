@@ -284,6 +284,64 @@ function Test-ModCategories {
     }
     return $null
 }
+
+# Screenshots (spec-mod-manager-v2 story 8; index-format.md "screenshots"): per version, at most $ModScreenshotMax
+# PNG or JPEG images of 1 to $ModScreenshotMaxBytes bytes and $ModScreenshotMinWidth x $ModScreenshotMinHeight to
+# $ModScreenshotMaxWidth x $ModScreenshotMaxHeight pixels, each with a caption. Changing a bound is a format change.
+#   Test-ModCaption $x       -> $null when $x is 1-80 UTF-16 code units of plain text (description's rules), else
+#                               "caption: <problem>"
+#   Test-ModScreenshots $x   -> $null when $x is the index form, an array of 0-6 objects {url, caption, sha256,
+#                               size, width, height} with distinct urls, else "screenshots: <problem>" or
+#                               "screenshots[<i>].<field>: <problem>". The url rule (release asset of the
+#                               package repo, tag v<version>, .png/.jpg/.jpeg) is checked by the caller.
+$ModScreenshotMax = 6
+$ModScreenshotMaxBytes = 2097152
+$ModScreenshotMinWidth = 320
+$ModScreenshotMaxWidth = 3840
+$ModScreenshotMinHeight = 180
+$ModScreenshotMaxHeight = 2160
+$ModCaptionMax = 80
+function Test-ModCaption {
+    param([AllowNull()] [AllowEmptyString()] [object] $Caption)
+    if ($Caption -isnot [string]) { return 'caption: missing or not a string' }
+    $s = [string] $Caption
+    if ($s.Length -lt 1 -or $s.Length -gt $ModCaptionMax) { return "caption: must be 1 to $ModCaptionMax characters (has $($s.Length))" }
+    if ($s -cmatch '[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]') { return 'caption: must not contain control characters' }
+    if ($s -cne $s.Trim()) { return 'caption: must not start or end with a space' }
+    return $null
+}
+function Test-ModScreenshots {
+    param([AllowNull()] [object] $Screenshots)
+    if ($Screenshots -isnot [array]) { return 'screenshots: not an array' }
+    $n = $Screenshots.Count
+    if ($n -gt $ModScreenshotMax) { return "screenshots: must list at most $ModScreenshotMax (has $n)" }
+    $urls = @()
+    for ($i = 0; $i -lt $n; $i++) {
+        $s = $Screenshots[$i]
+        $at = "screenshots[$i]"
+        if ($s -isnot [Management.Automation.PSCustomObject]) { return "${at}: not an object" }
+        $names = @($s.PSObject.Properties | ForEach-Object { $_.Name })
+        foreach ($f in 'url', 'caption', 'sha256', 'size', 'width', 'height') {
+            if (-not ($names -ccontains $f)) { return "$at.${f}: missing" }
+        }
+        if ($s.url -isnot [string] -or $s.url.Length -lt 1) { return "$at.url: not a non-empty string" }
+        $ce = Test-ModCaption $s.caption
+        if ($ce) { return "$at.$ce" }
+        if ($s.sha256 -isnot [string] -or $s.sha256 -cnotmatch '\A[0-9a-fA-F]{64}\z') { return "$at.sha256: not 64 hex digits" }
+        $bounds = @(@('size', 1, $ModScreenshotMaxBytes), @('width', $ModScreenshotMinWidth, $ModScreenshotMaxWidth),
+            @('height', $ModScreenshotMinHeight, $ModScreenshotMaxHeight))
+        foreach ($b in $bounds) {
+            $v = $s.($b[0])
+            if (-not ($v -is [int] -or $v -is [long]) -or $v -lt $b[1] -or $v -gt $b[2]) {
+                return "$at.$($b[0]): not an integer from $($b[1]) to $($b[2])"
+            }
+        }
+        $low = $s.url.ToLowerInvariant()
+        if ($urls -ccontains $low) { return "$at.url: listed more than once" }
+        $urls += $low
+    }
+    return $null
+}
 # END modid
 
 $script:refusal = $null
