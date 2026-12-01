@@ -78,6 +78,25 @@
   Uninstall also removes a recorded pak's or enabled.txt's .disabled form when the file itself is absent, and
   every line of an added name whose value is 1 or 0.
 
+  Mods fully off (CAP-16; -ModsOff, -ModsOn): for a game without any mods (to rule mods out, or to play unmodded)
+  without uninstalling. The Mod Manager's pause is the everyday switch; this one also stops UE4SS, Nucleus and the
+  Mod Manager. -ModsOff renames each of these that is a file or link (never a folder) to <file>.off:
+    W\dwmapi.dll, whoever's it is (when it is absent, UE4SS is already switched off: one line says so);
+    every .pak that nn-mods-install.json records and that is there under its own name (a .pak.disabled form, a pak
+    turned off in the Mod Manager, is left alone);
+    every pak that W\ue4ss\NucleusData\installed.txt (the Mod Manager's in-game installs; read only, at most 4 MiB,
+    first line "nucleus-installed<TAB>1", then "<owner><TAB><sha256><TAB><target>" lines) names as
+    NuclearNightmare\Content\Paks\LogicMods\<Name>.pak or NuclearNightmare\Content\Paks\<Name>_P.pak and that is
+    there (other lines are ignored; a missing file is none; an unreadable or malformed one refuses -ModsOff).
+  Nothing else changes: ue4ss\, mods.txt, settings and the Mod Manager's state stay. It is refused when mods are
+  already off, when W\dwmapi.dll is a folder or when a <file>.off is already there. It records the list in the
+  state (schema 2, "mods_off") before the first rename, then reports one "set aside: <file> -> <leaf>.off" line
+  each. -ModsOn renames exactly those back ("put back: ..."; "already back: <file>" when only the file is there;
+  "missing: <file> (left as it is)" when neither is) and writes the state as before -ModsOff (schema 1). It is
+  refused when mods are not off, or when a listed file and its .off are both there. While mods are off an install
+  or update is refused; -Uninstall first turns them back on (the -ModsOn rules and lines), then uninstalls; they
+  stay on even when the uninstall is then refused.
+
   Output: one report line per action on stdout. Exit 0 when done; 1 with a last line "refused: <reason>"
   (nothing was written unless the reason says otherwise); 2 with "declined: nothing was changed".
   It never starts the game, downloads anything or touches files outside the game folder and the pack.
@@ -94,18 +113,24 @@
        C:\Program Files (x86)\Steam), checked like -GameDir; when there is none, a pasted path (surrounding
        quotes removed, checked like -GameDir, 3 tries; none given is a refusal); when Steam's folder is in use
        by another program after the wait, it first asks "Try this folder again? (y/N)" (up to 3 times);
-    2. when the game folder has nn-mods-install.json: i (update), u (uninstall) or q (quit, exit 2); otherwise
+    2. when the game folder has nn-mods-install.json: with mods on, i (update), u (uninstall), f (turn mods fully
+       off) or q (quit); with mods fully off, o (turn them back on), u (uninstall) or q (quit). The words update or
+       install, uninstall, off and on are accepted too; any answer not offered quits (declined, exit 2). Otherwise
        "Install UE4SS, Nucleus and Mod Manager into <game folder>? (y/N)". No to a folder Steam named asks for
        another folder (none given: declined, exit 2), then asks again; no to a pasted folder is declined.
   Then it installs (or uninstalls) as with -GameDir; output, refusals and exit codes are the same, plus the
-  guided lines, and an install or update ends with "Done. Start the game from Steam.". It ends with "Press Enter
+  guided lines, and an install or update ends with "Done. Start the game from Steam.", turning mods off with "Mods
+  are fully off. Start the game from Steam to play without mods." and turning them on with "Mods are back on. Start
+  the game from Steam.". It ends with "Press Enter
   to close" and waits for Enter, unless stdin is redirected. Any argument turns guided mode off, so scripts and
   tests never wait.
   UI mode (Install-NNMods.exe's window; guided mode with NN_INSTALLER_UI=1 in the environment): the questions and
   progress become protocol lines on stdout; every other line is a log line, and nothing waits for Enter:
-    NN:STEP <n>|3|<text>       each step: finding the game, confirm, installing / updating / uninstalling
+    NN:STEP <n>|3|<text>       each step: finding the game, confirm, installing / updating / uninstalling /
+                               turning mods off / turning mods back on
     NN:ASK <question>          a yes/no question (also the back-up, UE4SS-on and replace questions); answer y or n
-    NN:CHOOSE <question>       update, uninstall or quit; answer i, u or q
+    NN:CHOOSE <letters>|<question>  the offered answers, iufq (update, uninstall, turn mods fully off, quit) or
+                               ouq (turn mods back on, uninstall, quit); answer one of the letters
     NN:FOLDER <question>       the game folder; answer a path, or an empty line for none
     NN:RESULT ok|declined|refused <text>   exactly once, last; exit codes stay 0, 2 and 1
   Each answer is one stdin line (UTF-8 in UI mode).
@@ -131,7 +156,14 @@
   off. Case is ignored; any other value is always refused, even when UE4SS isn't switched off (a valid value
   is then ignored).
 .PARAMETER Uninstall
-  Removes what nn-mods-install.json records and puts the backup (and every file moved into it) back.
+  Removes what nn-mods-install.json records and puts the backup (and every file moved into it) back. When mods are
+  fully off, it first turns them back on; they stay on even when the uninstall is then refused.
+.PARAMETER ModsOff
+  Turns mods fully off (see "Mods fully off" above): needs -GameDir and nn-mods-install.json. Can not be used with
+  -ModsOn, -Uninstall, -Mod or -Ue4ssOn; -Pack and -Yes are ignored.
+.PARAMETER ModsOn
+  Turns mods back on after -ModsOff. Can not be used with -ModsOff, -Uninstall, -Mod or -Ue4ssOn; -Pack and -Yes are
+  ignored.
 .EXAMPLE
   powershell -ExecutionPolicy Bypass -File .\Install-NNMods.ps1 -GameDir "C:\Program Files (x86)\Steam\steamapps\common\Nuclear Nightmare"
 .EXAMPLE
@@ -140,6 +172,8 @@
   powershell -ExecutionPolicy Bypass -File .\Install-NNMods.ps1 -GameDir "D:\Games\Nuclear Nightmare" -Mod .\hud-clock-1.0.0.zip -Ue4ssOn true
 .EXAMPLE
   powershell -ExecutionPolicy Bypass -File .\Install-NNMods.ps1 -GameDir "D:\Games\Nuclear Nightmare" -Uninstall
+.EXAMPLE
+  powershell -ExecutionPolicy Bypass -File .\Install-NNMods.ps1 -GameDir "D:\Games\Nuclear Nightmare" -ModsOff
 #>
 #Requires -Version 5.1
 param(
@@ -149,7 +183,9 @@ param(
     [switch] $Yes,
     # A string, not [bool]: a [bool] parameter can't bind through -File in Windows PowerShell 5.1 or pwsh 7.
     [string] $Ue4ssOn,
-    [switch] $Uninstall
+    [switch] $Uninstall,
+    [switch] $ModsOff,
+    [switch] $ModsOn
 )
 $ErrorActionPreference = 'Stop'
 $Ue4ssOnGiven = $PSBoundParameters.ContainsKey('Ue4ssOn')
@@ -171,6 +207,12 @@ $NucleusRel = "$ModsRel/Nucleus"
 $LogicModsRel = 'NuclearNightmare/Content/Paks/LogicMods'
 $NucleusPakRel = "$LogicModsRel/Nucleus.pak"
 $ExeRel = "$Win64Rel/NuclearNightmare-Win64-Shipping.exe"
+# Mods fully off (-ModsOff / -ModsOn): what may be set aside, and the Mod Manager's list of its in-game installs
+# (Nucleus native/src/stage/plan.cpp parse_installed; read only here, at most $MaxInstalled bytes).
+$DwmapiRel = "$Win64Rel/dwmapi.dll"
+$PaksRel = 'NuclearNightmare/Content/Paks'
+$InstalledRel = "$Win64Rel/ue4ss/NucleusData/installed.txt"
+$MaxInstalled = 4194304
 $SemverRx = '^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?\z'
 $NameRx = '^[A-Za-z0-9_-]+\z'
 $BackupRx = '^ue4ss-backup-\d{4}-\d{2}-\d{2}(-\d+)?\z'
@@ -181,7 +223,7 @@ $Ci = [StringComparison]::OrdinalIgnoreCase
 # Nucleus's id; ids are compared through ConvertTo-ModId (the block below).
 $CoreId = 'nuclearnightmare-community.nucleus'
 # The base pack's zip name: base-<x.y.z>[-<prerelease>].zip, case-sensitive (a regex, not a base-* glob, which a mod
-# named base-x would match). Same pattern in mods/map-spike/author/{make-zip.ps1,setup-exe/NNMapSetup.ps1}.
+# named base-x would match). Same pattern in the map kit's author/{make-zip.ps1,setup-exe/NNMapSetup.ps1} (C:\nn-maps\kit).
 $PackZipRx = '^base-\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?\.zip$'
 # A mod.json read for the different-id check is at most this many bytes.
 $MaxModJson = 65536
@@ -201,9 +243,9 @@ $MmKeptLeaves = @('state.json', 'state.json.mm-bak')
 # Renamed mods (distribution story 15): <new id> = the folder and id the same mod had before its rename. In existing
 # mode a -Mod with a new id migrates Mods/<old Name>/ when its mod.json holds the old id (see "Renamed mods" above).
 $Renames = @{
-    'nuclearnightmare-community.hud-clock'         = @{ Name = 'Clock'; Id = 'nuclearnightmare-community.clock' }
-    'nuclearnightmare-community.custom-difficulty' = @{ Name = 'Difficulty'; Id = 'nuclearnightmare-community.difficulty' }
-    'nuclearnightmare-community.game-fixes'        = @{ Name = 'RandomMode'; Id = 'nuclearnightmare-community.random-mode' }
+    'nuclearnightmare-community.hud-clock'            = @{ Name = 'Clock'; Id = 'nuclearnightmare-community.clock' }
+    'nuclearnightmare-community.custom-game-settings' = @{ Name = 'Difficulty'; Id = 'nuclearnightmare-community.difficulty' }
+    'nuclearnightmare-community.game-fixes'           = @{ Name = 'RandomMode'; Id = 'nuclearnightmare-community.random-mode' }
 }
 
 # BEGIN modid
@@ -360,6 +402,31 @@ function Test-ModScreenshots {
         $low = $s.url.ToLowerInvariant()
         if ($urls -ccontains $low) { return "$at.url: listed more than once" }
         $urls += $low
+    }
+    return $null
+}
+
+# Icon (spec-mod-manager-v2 story 10; index-format.md "icon"): per version, one square PNG of 1 to $ModIconMaxBytes
+# bytes and $ModIconMinSize to $ModIconMaxSize pixels a side. Changing a bound is a format change.
+#   Test-ModIcon $x          -> $null when $x is the index form, an object with url (non-empty string), sha256 (64
+#                               hex) and size (integer 1 to $ModIconMaxBytes), extra fields ignored, else
+#                               "icon: <problem>" or "icon.<field>: <problem>". The url rule (release asset of the
+#                               package repo, tag v<version>, .png) is checked by the caller.
+$ModIconMaxBytes = 262144
+$ModIconMinSize = 64
+$ModIconMaxSize = 512
+function Test-ModIcon {
+    param([AllowNull()] [object] $Icon)
+    if ($Icon -isnot [Management.Automation.PSCustomObject]) { return 'icon: not an object' }
+    $names = @($Icon.PSObject.Properties | ForEach-Object { $_.Name })
+    foreach ($f in 'url', 'sha256', 'size') {
+        if (-not ($names -ccontains $f)) { return "icon.${f}: missing" }
+    }
+    if ($Icon.url -isnot [string] -or $Icon.url.Length -lt 1) { return 'icon.url: not a non-empty string' }
+    if ($Icon.sha256 -isnot [string] -or $Icon.sha256 -cnotmatch '\A[0-9a-fA-F]{64}\z') { return 'icon.sha256: not 64 hex digits' }
+    $v = $Icon.size
+    if (-not ($v -is [int] -or $v -is [long]) -or $v -lt 1 -or $v -gt $ModIconMaxBytes) {
+        return "icon.size: not an integer from 1 to $ModIconMaxBytes"
     }
     return $null
 }
@@ -597,13 +664,25 @@ function Read-State([string] $path) {
     try { $s = [IO.File]::ReadAllText($path, [Text.Encoding]::UTF8) | ConvertFrom-Json } catch { Refuse "$StateName is not valid JSON: $path" }
     if ($s -isnot [Management.Automation.PSCustomObject]) { Refuse "$StateName is not a JSON object: $path" }
     $names = @($s.PSObject.Properties | ForEach-Object { $_.Name })
-    if (($s.schema -is [int] -or $s.schema -is [long]) -and $s.schema -gt 1) {
+    if (($s.schema -is [int] -or $s.schema -is [long]) -and $s.schema -gt 2) {
         Refuse "$StateName was written by a newer installer (schema $($s.schema)); use that installer or a newer one: $path"
     }
     foreach ($f in 'schema', 'base', 'mode', 'backup', 'backup_items', 'files', 'preserved', 'mods_txt_added', 'mods_txt_sha256') {
         if ($names -cnotcontains $f) { Refuse "$StateName field ${f}: missing" }
     }
-    if ($s.schema -isnot [int] -and $s.schema -isnot [long] -or $s.schema -ne 1) { Refuse "$StateName field schema: not 1" }
+    if ($s.schema -isnot [int] -and $s.schema -isnot [long] -or ($s.schema -ne 1 -and $s.schema -ne 2)) { Refuse "$StateName field schema: not 1 or 2" }
+    # Schema 2 exactly while mods are fully off (-ModsOff): mods_off lists what was set aside as <file>.off.
+    $modsOff = $null
+    if ($s.schema -eq 1 -and $names -ccontains 'mods_off') { Refuse "$StateName field mods_off: set in schema 1" }
+    if ($s.schema -eq 2) {
+        if ($names -cnotcontains 'mods_off') { Refuse "$StateName field mods_off: missing (schema 2)" }
+        $modsOff = Str-Array $s.mods_off 'mods_off'
+        foreach ($f in $modsOff) {
+            $ok = (Is-SafeRel $f) -and ($f -ceq $DwmapiRel -or ($f.StartsWith("$PaksRel/", [StringComparison]::Ordinal) -and $f.EndsWith('.pak', $Ci)))
+            if (-not $ok) { Refuse "$StateName field mods_off: '$f' is not $DwmapiRel or a .pak under $PaksRel/" }
+        }
+        if (@($modsOff | ForEach-Object { $_.ToLowerInvariant() } | Select-Object -Unique).Count -ne $modsOff.Count) { Refuse "$StateName field mods_off: a path is listed twice" }
+    }
     if ($s.base -isnot [string] -or $s.base -cnotmatch $SemverRx) { Refuse "$StateName field base: not a semver string" }
     if ($s.mode -cnotin 'fresh', 'replaced', 'existing') { Refuse "$StateName field mode: '$($s.mode)' is not fresh, replaced or existing" }
     if ($null -ne $s.backup -and ($s.backup -isnot [string] -or $s.backup -cnotmatch $BackupRx)) { Refuse "$StateName field backup: '$($s.backup)' is not ue4ss-backup-<yyyy-MM-dd>[-<n>]" }
@@ -628,14 +707,16 @@ function Read-State([string] $path) {
     foreach ($a in $added) { if ($a -cnotmatch '^[A-Za-z0-9_-]+ : 1\z') { Refuse "$StateName field mods_txt_added: '$a' is not ""<Name> : 1""" } }
     if ($null -ne $s.mods_txt_sha256 -and ($s.mods_txt_sha256 -isnot [string] -or $s.mods_txt_sha256 -cnotmatch $Sha256Rx)) { Refuse "$StateName field mods_txt_sha256: not 64 lowercase hex digits or null" }
     [pscustomobject]@{ base = $s.base; mode = $s.mode; backup = $s.backup; backup_items = $items; files = $files; preserved = $kept
-        mods_txt_added = $added; mods_txt_sha256 = $s.mods_txt_sha256 }
+        mods_txt_added = $added; mods_txt_sha256 = $s.mods_txt_sha256; mods_off = $modsOff }
 }
+# Schema 1, or schema 2 with mods_off when $st.mods_off is not $null (mods fully off; it may be empty).
 function Write-State([string] $path, $st) {
     $o = [ordered]@{
         schema = 1; base = $st.base; mode = $st.mode; backup = $st.backup
         backup_items = [string[]]@($st.backup_items); files = [string[]]@($st.files); preserved = [string[]]@($st.preserved)
         mods_txt_added = [string[]]@($st.mods_txt_added); mods_txt_sha256 = $st.mods_txt_sha256
     }
+    if ($null -ne $st.mods_off) { $o.schema = 2; $o.mods_off = [string[]]@($st.mods_off) }
     $json = ConvertTo-Json -InputObject $o -Depth 5
     [IO.File]::WriteAllText($path, $json + "`r`n", (New-Object Text.UTF8Encoding($false)))
 }
@@ -1068,6 +1149,7 @@ function Install {
     $statePath = Join-Path $script:game $StateName
     $prior = $null
     if (Test-Path -LiteralPath $statePath) { $prior = Read-State $statePath }
+    if ($prior -and $null -ne $prior.mods_off) { Refuse "mods are turned fully off in $($script:game); turn them back on (-ModsOn) or uninstall (-Uninstall)" }
     $chk = Check-Ue4ss
     $mode = $chk.Mode
     $W = Game-Path $Win64Rel
@@ -1400,6 +1482,8 @@ function Uninstall {
     $existing = $st.mode -ceq 'existing'
     Report "game: $($script:game)"
     Report "mode: $($st.mode)"
+    # Mods fully off: turned back on first (the -ModsOn rules and lines), so the game ends as before the install.
+    if ($null -ne $st.mods_off) { Turn-ModsOn $st $statePath }
     $bkName = $st.backup
     $bk = $null
     if ($bkName) {
@@ -1562,9 +1646,131 @@ function Uninstall {
     Report "done: uninstalled from $($script:game)"
 }
 
+# --- mods fully off (-ModsOff / -ModsOn) ---------------------------------------------------------------
+# -ModsOff and -ModsOn refuse each other, -Uninstall, -Mod and -Ue4ssOn; -Pack and -Yes are ignored.
+function Check-OffOnArgs {
+    $sw = if ($ModsOff) { '-ModsOff' } else { '-ModsOn' }
+    if ($ModsOff -and $ModsOn) { Refuse '-ModsOff can not be used with -ModsOn' }
+    if ($Uninstall) { Refuse "$sw can not be used with -Uninstall" }
+    if (@($Mod | Where-Object { $_ }).Count) { Refuse "-Mod can not be used with $sw" }
+    if ($Ue4ssOnGiven) { $null = Ue4ssOn-Answer; Refuse "-Ue4ssOn can not be used with $sw" }
+}
+# The game-relative path's item: 'none', 'folder' (a plain folder) or 'file' (a file or a link).
+function Item-Kind([string] $rel) {
+    $it = Get-Item -LiteralPath (Game-Path $rel) -Force -ErrorAction SilentlyContinue
+    if (-not $it) { return 'none' }
+    if ($it.PSIsContainer -and ($it.Attributes -band [IO.FileAttributes]::ReparsePoint) -eq 0) { return 'folder' }
+    'file'
+}
+# The pak targets that W\ue4ss\NucleusData\installed.txt (the Mod Manager's in-game installs, Nucleus plan.cpp
+# parse_installed) lists, game-relative with /: only NuclearNightmare\Content\Paks\LogicMods\<Name>.pak and
+# NuclearNightmare\Content\Paks\<Name>_P.pak; other targets are ignored. A missing file lists none. Read only;
+# refuses when the file is a folder, can't be read, is over $MaxInstalled bytes or is malformed.
+function Read-Installed {
+    $what = Win $InstalledRel
+    $p = Game-Path $InstalledRel
+    $kind = Item-Kind $InstalledRel
+    if ($kind -ceq 'none') { return , [string[]]@() }
+    if ($kind -ceq 'folder') { Refuse "$what is a folder, not the Mod Manager's install list; nothing was changed" }
+    $bytes = $null
+    try {
+        $fi = New-Object IO.FileInfo $p
+        if ($fi.Length -le $MaxInstalled) { $bytes = [IO.File]::ReadAllBytes($p) }
+    } catch { Refuse "$what can't be read ($($_.Exception.Message)); nothing was changed" }
+    if ($null -eq $bytes -or $bytes.Length -gt $MaxInstalled) { Refuse "$what is over 4 MiB; nothing was changed" }
+    $bad = "$what is not the Mod Manager's install list"
+    # Latin-1 maps each byte to one character, so the check below sees every byte.
+    $text = [Text.Encoding]::GetEncoding(28591).GetString($bytes)
+    if ($text -cmatch '[^\t\r\n\x20-\x7E]') { Refuse "$bad (a byte outside printable ASCII); nothing was changed" }
+    $lines = @($text.Split("`n"))
+    if ($text.EndsWith("`n")) { $lines = @($lines | Select-Object -First ($lines.Count - 1)) }
+    $lines = @($lines | ForEach-Object { if ($_.EndsWith("`r")) { $_.Substring(0, $_.Length - 1) } else { $_ } })
+    if (-not $lines.Count -or $lines[0] -cne "nucleus-installed`t1") { Refuse "$bad (its first line is not ""nucleus-installed<TAB>1""); nothing was changed" }
+    if ($lines.Count - 1 -gt 16384) { Refuse "$bad (more than 16384 entries); nothing was changed" }
+    $out = New-Object Collections.Generic.List[string]
+    for ($i = 1; $i -lt $lines.Count; $i++) {
+        $f = $lines[$i].Split("`t")
+        if ($f.Count -ne 3 -or $f[0] -cnotmatch '^[A-Za-z][A-Za-z0-9_-]{0,63}\z' -or $f[1] -cnotmatch '^[0-9a-f]{64}\z' -or $f[2].Contains("`r") -or -not $f[2]) {
+            Refuse "$bad (line $($i + 1) is not <owner><TAB><sha256><TAB><target>); nothing was changed"
+        }
+        $t = $f[2]
+        if ($t -imatch '^NuclearNightmare\\Content\\Paks\\LogicMods\\[A-Za-z0-9_-]+\.pak\z' -or $t -imatch '^NuclearNightmare\\Content\\Paks\\[A-Za-z0-9_-]+_P\.pak\z') {
+            # The prefix in its canonical spelling (Nucleus accepts any case), so the state's mods_off rule holds.
+            $out.Add("$PaksRel/" + $t.Substring('NuclearNightmare\Content\Paks\'.Length).Replace('\', '/'))
+        }
+    }
+    , [string[]]$out.ToArray()
+}
+# Turns mods fully off in the checked game ($script:game). Writes the list (state schema 2) before the first rename.
+function Mods-Off {
+    Check-Game
+    $statePath = Join-Path $script:game $StateName
+    if (-not (Test-Path -LiteralPath $statePath -PathType Leaf)) { Refuse "no $StateName in $($script:game): nothing installed by this script to turn off" }
+    $st = Read-State $statePath
+    if ($null -ne $st.mods_off) { Refuse "mods are already turned fully off in $($script:game); turn them back on with -ModsOn" }
+    Report "game: $($script:game)"
+    $list = New-Object Collections.Generic.List[string]
+    $dwKind = Item-Kind $DwmapiRel
+    if ($dwKind -ceq 'folder') { Refuse "$(Win $DwmapiRel) is a folder, not UE4SS's dwmapi.dll; move it away first; nothing was changed" }
+    if ($dwKind -ceq 'file') { $list.Add($DwmapiRel) }
+    else { Report "ue4ss: Win64\dwmapi.dll is not there (UE4SS is already switched off); nothing to set aside for it" }
+    # Recorded paks there under their own name (a .pak.disabled form, turned off in the Mod Manager, stays).
+    foreach ($f in $st.files) {
+        if ($f.StartsWith("$PaksRel/", [StringComparison]::Ordinal) -and $f.EndsWith('.pak', $Ci) -and (Item-Kind $f) -ceq 'file') { $list.Add($f) }
+    }
+    # The Mod Manager's in-game installs (its paks only).
+    foreach ($f in (Read-Installed)) { if ((Item-Kind $f) -ceq 'file') { $list.Add($f) } }
+    $off = Union @() $list.ToArray()
+    foreach ($f in $off) {
+        if (Test-Path -LiteralPath (Game-Path "$f.off")) { Refuse "$(Win "$f.off") is already there, so $(Win $f) can't be set aside; move it away first; nothing was changed" }
+    }
+    $st.mods_off = $off
+    Write-State $statePath $st
+    foreach ($f in $off) {
+        Move-Item -LiteralPath (Game-Path $f) -Destination (Game-Path "$f.off")
+        Report "set aside: $(Win $f) -> $($f.Substring($f.LastIndexOf('/') + 1)).off"
+    }
+    Report "mods: $(Count-Of $off.Count 'file') set aside as .off (ue4ss\, mods.txt, settings and the Mod Manager's state are unchanged)"
+    Report "state: $statePath"
+    Report "done: mods turned fully off in $($script:game)"
+}
+# Puts back what the off state $st lists and writes the state without mods_off (schema 1, as before -ModsOff).
+# Refuses, with nothing changed, when a listed file and its .off are both there.
+function Turn-ModsOn($st, [string] $statePath) {
+    foreach ($f in $st.mods_off) {
+        if ((Test-Path -LiteralPath (Game-Path $f)) -and (Test-Path -LiteralPath (Game-Path "$f.off"))) {
+            Refuse "both $(Win $f) and $(Win "$f.off") are there, so mods can't be turned back on; move one of them away first; nothing was changed"
+        }
+    }
+    foreach ($f in $st.mods_off) {
+        $leaf = $f.Substring($f.LastIndexOf('/') + 1)
+        if (Test-Path -LiteralPath (Game-Path "$f.off")) {
+            Move-Item -LiteralPath (Game-Path "$f.off") -Destination (Game-Path $f)
+            Report "put back: $(Win "$f.off") -> $leaf"
+        } elseif (Test-Path -LiteralPath (Game-Path $f)) {
+            Report "already back: $(Win $f)"
+        } else {
+            Report "missing: $(Win $f) (left as it is)"
+        }
+    }
+    $st.mods_off = $null
+    Write-State $statePath $st
+}
+function Mods-On {
+    Check-Game
+    $statePath = Join-Path $script:game $StateName
+    if (-not (Test-Path -LiteralPath $statePath -PathType Leaf)) { Refuse "no $StateName in $($script:game): nothing installed by this script to turn back on" }
+    $st = Read-State $statePath
+    if ($null -eq $st.mods_off) { Refuse "mods are not turned fully off in $($script:game); nothing to turn back on" }
+    Report "game: $($script:game)"
+    Turn-ModsOn $st $statePath
+    Report "state: $statePath"
+    Report "done: mods turned back on in $($script:game)"
+}
+
 # --- guided mode (no arguments) ------------------------------------------------------------------------
 $SteamAppId = '2909110'
-$script:guidedEnd = $null    # 'installed' or 'uninstalled' once guided mode finished its work
+$script:guidedEnd = $null    # 'installed', 'uninstalled', 'off' or 'on' once guided mode finished its work
 $script:resultSent = $false
 
 # UI mode (Install-NNMods.exe's window): protocol lines on stdout, answers on stdin.
@@ -1616,7 +1822,8 @@ function Ask-YesNo([string] $question) {
     Is-Yes (Ask-Line "$question (y/N)")
 }
 function Ask-Folder([string] $console, [string] $ui) { if ($UiMode) { Ui-Ask 'FOLDER' $ui } else { Ask-Line $console } }
-function Ask-Choice([string] $console, [string] $ui) { if ($UiMode) { Ui-Ask 'CHOOSE' $ui } else { Ask-Line $console } }
+# $letters: the offered answers ("NN:CHOOSE <letters>|<question>" in UI mode).
+function Ask-Choice([string] $letters, [string] $console, [string] $ui) { if ($UiMode) { Ui-Ask 'CHOOSE' "$letters|$ui" } else { Ask-Line $console } }
 
 # A Steam text file (at most 1 MB), or $null.
 function Read-SteamFile([string] $path) {
@@ -1714,9 +1921,18 @@ function Guided {
     $how = Choose-Game
     while ($true) {
         Ui-Step 2 'Confirm'
-        if (Test-Path -LiteralPath (Join-Path $script:game $StateName)) {
+        $statePath = Join-Path $script:game $StateName
+        if (Test-Path -LiteralPath $statePath) {
             Report "This game folder already has mods from this installer ($StateName)."
-            $a = "$(Ask-Choice 'Type i to update, u to uninstall, q to quit (i/u/q)' "Mods from this installer are already in $($script:game). Update them, uninstall them, or cancel?")".Trim()
+            # Mods fully off (-ModsOff): only on, uninstall or quit are offered.
+            $isOff = $null -ne (Read-State $statePath).mods_off
+            if ($isOff) {
+                Report 'Mods from this installer are turned fully off in this game folder.'
+                $a = "$(Ask-Choice 'ouq' 'Type o to turn mods back on, u to uninstall, q to quit (o/u/q)' "Mods from this installer are turned fully off in $($script:game). Turn them back on, uninstall them, or cancel?")".Trim()
+            } else {
+                $a = "$(Ask-Choice 'iufq' 'Type i to update, u to uninstall, f to turn mods fully off, q to quit (i/u/f/q)' "Mods from this installer are in $($script:game). Update them, uninstall them, turn mods fully off (the game starts without any mods until you turn them back on), or cancel?")".Trim()
+            }
+            $script:GameDir = $script:game
             if ($a -ieq 'u' -or $a -ieq 'uninstall') {
                 Report 'answer: uninstall'
                 Ui-Step 3 'Uninstalling'
@@ -1724,7 +1940,21 @@ function Guided {
                 $script:guidedEnd = 'uninstalled'
                 return
             }
-            if (-not ($a -ieq 'i' -or $a -ieq 'install' -or $a -ieq 'update')) { Decline }
+            if (-not $isOff -and ($a -ieq 'f' -or $a -ieq 'off')) {
+                Report 'answer: turn mods fully off'
+                Ui-Step 3 'Turning mods off'
+                Mods-Off
+                $script:guidedEnd = 'off'
+                return
+            }
+            if ($isOff -and ($a -ieq 'o' -or $a -ieq 'on')) {
+                Report 'answer: turn mods back on'
+                Ui-Step 3 'Turning mods back on'
+                Mods-On
+                $script:guidedEnd = 'on'
+                return
+            }
+            if ($isOff -or -not ($a -ieq 'i' -or $a -ieq 'install' -or $a -ieq 'update')) { Decline }
             Report 'answer: update'
             Ui-Step 3 'Updating'
             break
@@ -1754,7 +1984,9 @@ try {
         try { [Console]::OutputEncoding = New-Object Text.UTF8Encoding($false) } catch { }
         try { [Console]::InputEncoding = New-Object Text.UTF8Encoding($false) } catch { }
     }
-    if ($Guided) { Guided } elseif ($Uninstall) { Uninstall } else { Install }
+    if ($Guided) { Guided }
+    elseif ($ModsOff -or $ModsOn) { Check-OffOnArgs; if ($ModsOff) { Mods-Off } else { Mods-On } }
+    elseif ($Uninstall) { Uninstall } else { Install }
     $code = 0
 } catch {
     $why = if ($script:refusal) { $script:refusal } else { "unexpected failure: $($_.Exception.Message)" }
@@ -1765,6 +1997,9 @@ if ($code -eq 0 -and $script:guidedEnd -ceq 'installed') {
     if ($UiMode) { Ui-Result 'ok' 'Done. Start the game from Steam.' } else { Report 'Done. Start the game from Steam.' }
 } elseif ($code -eq 0 -and $script:guidedEnd -ceq 'uninstalled') {
     Ui-Result 'ok' 'Uninstalled.'
+} elseif ($code -eq 0 -and $script:guidedEnd -cin 'off', 'on') {
+    $t = if ($script:guidedEnd -ceq 'off') { 'Mods are fully off. Start the game from Steam to play without mods.' } else { 'Mods are back on. Start the game from Steam.' }
+    if ($UiMode) { Ui-Result 'ok' $t } else { Report $t }
 }
 Wait-Close
 exit $code

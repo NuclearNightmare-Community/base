@@ -17,7 +17,8 @@
 //   - no arguments (a double-click): a window. A console window that only this process owns is hidden first. The
 //     script runs hidden, with no arguments and NN_INSTALLER_UI=1 (its guided mode's protocol, see
 //     Install-NNMods.ps1), stdio redirected and PSModulePath removed (PowerShell 7's breaks 5.1's modules).
-//     Steps, log lines, questions (Yes/No, Update/Uninstall/Cancel, a folder picker) and the result are shown.
+//     Steps, log lines, questions (Yes/No; a choice with one button per offered answer: Update, Uninstall, Turn mods
+//     off, Turn mods on, Cancel; a folder picker) and the result are shown.
 //   - a lone -NoWindow: the same child and protocol without a window (for tests): every line the script prints
 //     is echoed to stdout and each question is answered by one line of this exe's stdin.
 // Protocol parsing and answer mapping live in one class (Protocol) both use. Every line also goes to
@@ -198,20 +199,22 @@ internal sealed class Payload : IDisposable
 }
 
 // What the window or the console does with the script's protocol. Answers are returned as typed (a stdin line) or
-// as the window's choice ("y"/"n", "i"/"u"/"q", a path or ""); Protocol maps them.
+// as the window's choice ("y"/"n", one of the offered letters, a path or ""); Protocol maps them.
 internal interface IFront
 {
     void Line(string raw);                          // every line the script prints, as printed
     void Step(int n, int total, string text);
     void Log(string line);                          // a line that is not a protocol line (stderr lines too)
     string Ask(string question);
-    string Choose(string question);
+    string Choose(string question, string offered); // offered: the answer letters, e.g. "iufq" or "ouq"
     string Folder(string question);
     void Result(string kind, string text);          // ok | declined | refused | failed (no NN:RESULT)
 }
 
 // Runs the script in UI mode and speaks its protocol (Install-NNMods.ps1, "UI mode"):
-//   NN:STEP <n>|<total>|<text>   NN:ASK <q> -> y|n   NN:CHOOSE <q> -> i|u|q   NN:FOLDER <q> -> <path>|""
+//   NN:STEP <n>|<total>|<text>   NN:ASK <q> -> y|n   NN:FOLDER <q> -> <path>|""
+//   NN:CHOOSE <letters>|<q> -> one of the letters (iufq: update, uninstall, turn mods fully off, quit; ouq: turn
+//                              mods back on, uninstall, quit)
 //   NN:RESULT ok|declined|refused <text>
 internal sealed class Protocol
 {
@@ -250,12 +253,30 @@ internal sealed class Protocol
         return string.Equals(t, "y", StringComparison.OrdinalIgnoreCase) || string.Equals(t, "yes", StringComparison.OrdinalIgnoreCase) ? "y" : "n";
     }
 
-    internal static string MapChoice(string a)
+    // A choice within the offered letters (a letter, or the words update/install, uninstall, off, on); anything
+    // not offered is "q".
+    internal static string MapChoice(string a, string offered)
     {
         string t = (a ?? "").Trim().ToLowerInvariant();
-        if (t == "i" || t == "update" || t == "install") return "i";
-        if (t == "u" || t == "uninstall") return "u";
+        if (t == "update" || t == "install") t = "i";
+        else if (t == "uninstall") t = "u";
+        else if (t == "off") t = "f";
+        else if (t == "on") t = "o";
+        if (t.Length == 1 && t[0] >= 'a' && t[0] <= 'z' && (offered ?? "").IndexOf(t[0]) >= 0) return t;
         return "q";
+    }
+
+    // "<letters>|<question>": the offered letters (a-z, at most 8) and the question. Without that prefix the
+    // whole text is the question and the letters are "iuq".
+    internal static void SplitChoice(string rest, out string offered, out string question)
+    {
+        offered = "iuq";
+        question = rest;
+        int bar = rest.IndexOf('|');
+        if (bar < 1 || bar > 8) return;
+        for (int i = 0; i < bar; i++) if (rest[i] < 'a' || rest[i] > 'z') return;
+        offered = rest.Substring(0, bar);
+        question = rest.Substring(bar + 1);
     }
 
     internal static string MapFolder(string a)
@@ -358,7 +379,9 @@ internal sealed class Protocol
         }
         else if (line.StartsWith("NN:CHOOSE ", StringComparison.Ordinal))
         {
-            Answer(p, MapChoice(front.Choose(line.Substring(10))));
+            string offered, question;
+            SplitChoice(line.Substring(10), out offered, out question);
+            Answer(p, MapChoice(front.Choose(question, offered), offered));
             return;
         }
         else if (line.StartsWith("NN:FOLDER ", StringComparison.Ordinal))
@@ -480,7 +503,7 @@ internal sealed class NoWindowMode : IFront
         lock (sync) { try { Console.Error.WriteLine(line); Console.Error.Flush(); } catch (Exception) { } }
     }
     public string Ask(string question) { return ReadAnswer(); }
-    public string Choose(string question) { return ReadAnswer(); }
+    public string Choose(string question, string offered) { return ReadAnswer(); }
     public string Folder(string question) { return ReadAnswer(); }
     public void Result(string kind, string text) { if (kind == "failed") Out(text); }
 }
@@ -650,10 +673,10 @@ internal sealed class SetupForm : Form, IFront
         return a;
     }
 
-    public string Choose(string question)
+    public string Choose(string question, string offered)
     {
         string a = "q";
-        OnUi(delegate { using (ChoiceDialog d = new ChoiceDialog(question, Text)) { d.ShowDialog(this); a = d.Answer; } });
+        OnUi(delegate { using (ChoiceDialog d = new ChoiceDialog(question, offered, Text)) { d.ShowDialog(this); a = d.Answer; } });
         return a;
     }
 
@@ -721,12 +744,22 @@ internal sealed class SetupForm : Form, IFront
     }
 }
 
-// Update / Uninstall / Cancel.
+// One button per offered letter, labelled from one table, in the offered order. Accept is the first button that
+// isn't Cancel; Cancel (and closing the dialog) answers "q".
 internal sealed class ChoiceDialog : Form
 {
+    private static readonly string[,] Labels = { { "i", "Update" }, { "u", "Uninstall" }, { "f", "Turn mods off" }, { "o", "Turn mods on" }, { "q", "Cancel" } };
+    private const int ButtonWidth = 110;
+    private const int Gap = 10;
     internal string Answer = "q";
 
-    internal ChoiceDialog(string question, string title)
+    internal static string ButtonText(string letter)
+    {
+        for (int i = 0; i < Labels.GetLength(0); i++) if (Labels[i, 0] == letter) return Labels[i, 1];
+        return null;
+    }
+
+    internal ChoiceDialog(string question, string offered, string title)
     {
         Text = title;
         FormBorderStyle = FormBorderStyle.FixedDialog;
@@ -734,23 +767,36 @@ internal sealed class ChoiceDialog : Form
         MinimizeBox = false;
         ShowInTaskbar = false;
         StartPosition = FormStartPosition.CenterParent;
-        ClientSize = new Size(460, 140);
         Font = new Font("Segoe UI", 9f);
+        System.Collections.Generic.List<string> letters = new System.Collections.Generic.List<string>();
+        foreach (char c in offered ?? "")
+        {
+            string k = c.ToString();
+            if (ButtonText(k) != null && !letters.Contains(k)) letters.Add(k);
+        }
+        if (!letters.Contains("q")) letters.Add("q");
+        int row = letters.Count * ButtonWidth + (letters.Count - 1) * Gap;
+        int width = Math.Max(460, row + 32);
+        ClientSize = new Size(width, 180);
         Label l = new Label();
-        l.SetBounds(16, 14, 428, 70);
+        l.SetBounds(16, 14, width - 32, 110);
         l.Text = question;
-        Button update = MakeButton("Update", 124, "i");
-        Button uninstall = MakeButton("Uninstall", 234, "u");
-        Button cancel = MakeButton("Cancel", 344, "q");
-        Controls.AddRange(new Control[] { l, update, uninstall, cancel });
-        AcceptButton = update;
-        CancelButton = cancel;
+        Controls.Add(l);
+        int x = width - 16 - row;
+        foreach (string k in letters)
+        {
+            Button b = MakeButton(ButtonText(k), x, k);
+            Controls.Add(b);
+            if (k == "q") CancelButton = b;
+            else if (AcceptButton == null) AcceptButton = b;
+            x += ButtonWidth + Gap;
+        }
     }
 
     private Button MakeButton(string text, int x, string answer)
     {
         Button b = new Button();
-        b.SetBounds(x, 96, 100, 28);
+        b.SetBounds(x, 136, ButtonWidth, 28);
         b.Text = text;
         b.Click += delegate { Answer = answer; Close(); };
         return b;

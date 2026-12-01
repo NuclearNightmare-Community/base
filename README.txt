@@ -33,7 +33,9 @@ Downloads folder or anywhere else). A window opens:
   with "Done. Start the game from Steam." Then start the game from Steam as
   usual: Manage Mods is on the title screen.
 - Run it again later to update or uninstall: when the game already has mods
-  from it, it offers Update, Uninstall or Cancel.
+  from it, it offers Update, Uninstall, Turn mods off or Cancel (and, while
+  mods are turned off, Turn mods on, Uninstall or Cancel; see "3a. Turn mods
+  fully off").
 - If another UE4SS or mod loader is in the way, it asks before moving it
   into a backup folder (see "1. Install" below).
 
@@ -147,9 +149,11 @@ base pack it carries (never the files next to it):
     .\Install-NNMods.exe -GameDir "<game folder>"
     .\Install-NNMods.exe -GameDir "<game folder>" -Mod "<path to the mod zip>"
     .\Install-NNMods.exe -GameDir "<game folder>" -Uninstall
+    .\Install-NNMods.exe -GameDir "<game folder>" -ModsOff
 
-(-Mod, -Yes, -Ue4ssOn and -Uninstall work as below; -Pack "<path to a base
-zip or an extracted base pack folder>" installs that pack instead.)
+(-Mod, -Yes, -Ue4ssOn, -Uninstall, -ModsOff and -ModsOn work as below;
+-Pack "<path to a base zip or an extracted base pack folder>" installs that
+pack instead.)
 
 
 2. Installing and enabling a mod
@@ -226,6 +230,43 @@ meantime, it removes only the lines the installer added and leaves your
 original in the backup folder (it says "kept:"), so the backup folder stays,
 with that original mods.txt in it. Once you are happy with your current
 mods.txt, you can delete the backup folder.
+
+If mods are turned fully off (section 3a), the uninstall first turns them
+back on, then removes everything as above, so the game ends exactly as it
+was before the install.
+
+
+3a. Turn mods fully off
+-----------------------
+To play the game without any mods for a while (to rule mods out when
+something goes wrong, or just to play unmodded), you can turn mods fully off
+without uninstalling. For turning single mods on or off, or pausing them,
+use the Mod Manager in the game (Manage Mods on the title screen): that is
+the everyday switch. It keeps UE4SS, Nucleus and the Mod Manager running;
+this switch stops them too.
+
+In the window: double-click Install-NNMods.exe and click "Turn mods off".
+Later, run it again and click "Turn mods on". From the command line, close
+the game and run:
+
+    powershell -ExecutionPolicy Bypass -File .\Install-NNMods.ps1 -GameDir "<game folder>" -ModsOff
+    powershell -ExecutionPolicy Bypass -File .\Install-NNMods.ps1 -GameDir "<game folder>" -ModsOn
+
+(or Install-NNMods.exe with the same arguments).
+
+Turning mods off renames NuclearNightmare\Binaries\Win64\dwmapi.dll (the
+file that loads UE4SS) and every mod pak this installer or the Mod Manager
+installed to <file>.off, prints a "set aside:" line for each and records
+them in nn-mods-install.json. Nothing is deleted: ue4ss\, mods.txt, your
+settings and the Mod Manager's choices stay as they are, and paks you turned
+off in the Mod Manager (.pak.disabled) and paks you added by hand are left
+alone. Turning mods on renames exactly those files back.
+
+While mods are turned off, installing or updating is refused ("mods are
+turned fully off"): turn them back on first, or uninstall. If a file named
+<file>.off is already there, turning mods off stops and names it; if both a
+file and its .off are there, turning mods on stops and names them. Nothing
+changes in either case.
 
 
 4. Installing by hand (if you can't run the script)

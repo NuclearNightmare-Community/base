@@ -1,12 +1,12 @@
 {
   "id": "nuclearnightmare-community.base",
   "name": "Nuclear Nightmare base pack",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "repo": "NuclearNightmare-Community/base",
   "license": "MIT",
   "game": {
-    "version": "V8.2.3",
-    "build": "26601774"
+    "version": "V8.3",
+    "build": "26967657"
   },
   "ue4ss": {
     "tag": "v3.0.1-1181-g83330635",
