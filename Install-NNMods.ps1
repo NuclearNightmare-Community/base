@@ -1,3 +1,4 @@
+# Windows-only: the players installer, written for Windows PowerShell 5.1 on Windows game installs
 <#
 .SYNOPSIS
   Installs the Nuclear Nightmare base pack (pinned UE4SS, Nucleus and the Mod Manager) and mod zips into the game,
@@ -429,6 +430,84 @@ function Test-ModIcon {
         return "icon.size: not an integer from 1 to $ModIconMaxBytes"
     }
     return $null
+}
+
+# Map block (spec-map-mods-v1 story 1; mod-ids.md, "map"): a mod.json "map" {level, name, credits, region?} makes the mod a map.
+#   Test-ModMap $mod  -> string[] of messages ("mod.json field map...", none when the block is good), checking the
+#                        parsed mod.json's own fields: map is an object; level is /Game/Mods/<Name>/<path> with <Name>
+#                        the mod's name (case-sensitive) and every segment [A-Za-z0-9_]+ (1 to 200 characters, so no
+#                        .. and no other folder); name follows displayName's rules; region (optional, spec-game-update-v8-3-3
+#                        story 77) follows them too; credits is a path inside the
+#                        package folder Mods/<Name>/ (/ separators, segments [A-Za-z0-9._-]+ not ending in a dot, at
+#                        most 200 characters, ending .md or .txt in any case); scope is both; categories has maps.
+#                        The credits file itself is checked by the caller (Test-ModMapPackage). Text from a package
+#                        is untrusted: nothing here turns it into a path or a travel URL.
+$ModMapCreditsMaxBytes = 65536
+function Test-ModMap {
+    param([AllowNull()] [object] $Mod)
+    $errs = New-Object Collections.Generic.List[string]
+    $at = 'mod.json field map'
+    $has = { param($o, [string] $n) ($o -is [Management.Automation.PSCustomObject]) -and (@($o.PSObject.Properties | ForEach-Object { $_.Name }) -ccontains $n) }
+    if (-not (& $has $Mod 'map')) { $errs.Add("${at}: missing"); return $errs.ToArray() }
+    $map = $Mod.map
+    $nm = ''
+    if ((& $has $Mod 'name') -and $Mod.name -is [string]) { $nm = [string] $Mod.name }
+    if ($map -isnot [Management.Automation.PSCustomObject]) { $errs.Add("${at}: not an object {level, name, credits}"); return $errs.ToArray() }
+    # level
+    $lv = $null
+    if (& $has $map 'level') { $lv = $map.level }
+    if ($lv -isnot [string] -or $lv.Length -lt 1 -or $lv.Length -gt 200) {
+        $errs.Add("${at}.level: missing or not a string of 1 to 200 characters")
+    } else {
+        $shown = $lv
+        if ($shown.Length -gt 60) { $shown = $shown.Substring(0, 60) + '...' }
+        $segs = $lv.Split('/')
+        $ok = $segs.Count -ge 5 -and $segs[0] -ceq '' -and $segs[1] -ceq 'Game' -and $segs[2] -ceq 'Mods' -and $nm.Length -gt 0 -and $segs[3] -ceq $nm
+        for ($i = 3; $ok -and $i -lt $segs.Count; $i++) { if ($segs[$i] -cnotmatch '\A[A-Za-z0-9_]+\z') { $ok = $false } }
+        if (-not $ok) {
+            $errs.Add("${at}.level: '$shown' is not /Game/Mods/<Name>/<path> (the mod's own name '$nm', then one or more segments of [A-Za-z0-9_] joined by /)")
+        }
+    }
+    # name
+    $mn = $null
+    if (& $has $map 'name') { $mn = $map.name }
+    $de = Test-ModDisplayName $mn
+    if ($de) { $errs.Add("${at}.name: " + ($de -creplace '\AdisplayName', 'name')) }
+    # region (optional): the touchdown line's place after the name; displayName's rules, no date (the game's)
+    if (& $has $map 'region') {
+        # stricter than displayName, like Nucleus's validName (the text is shown in game and written to the log)
+        $de = Test-ModDisplayName $map.region
+        if ($de) { $errs.Add("${at}.region: " + ($de -creplace '\AdisplayName', 'region')) }
+        elseif ($map.region -cmatch '[\u0080-\u009F\u00A0\u200B-\u200F\u2028-\u202E\u2060-\u2064\uFEFF]') { $errs.Add("${at}.region: region must not contain invisible or C1 control characters") }
+        elseif ($map.region -cmatch '[<>"\\|]') { $errs.Add("${at}.region: region must not contain any of < > `" \ |") }
+    }
+    # credits
+    $cr = $null
+    if (& $has $map 'credits') { $cr = $map.credits }
+    if ($cr -isnot [string] -or $cr.Length -lt 1 -or $cr.Length -gt 200) {
+        $errs.Add("${at}.credits: missing or not a string of 1 to 200 characters")
+    } else {
+        $shown = $cr
+        if ($shown.Length -gt 60) { $shown = $shown.Substring(0, 60) + '...' }
+        $badSeg = @($cr.Split('/') | Where-Object { $_ -cnotmatch '\A[A-Za-z0-9._-]+\z' -or $_.EndsWith('.') })
+        if ($badSeg.Count) {
+            $errs.Add("${at}.credits: '$shown' is not a path of [A-Za-z0-9._-] segments joined by / (no segment ending in a dot, such as . or ..)")
+        } elseif ($cr -cnotmatch '(?i)\.(md|txt)\z') {
+            $errs.Add("${at}.credits: '$shown' does not end in .md or .txt")
+        }
+    }
+    # scope and categories
+    $sc = $null
+    if (& $has $Mod 'scope') { $sc = $Mod.scope }
+    if ($sc -cne 'both') {
+        $s2 = if ($sc -is [string]) { $sc } else { '' }
+        if ($s2.Length -gt 40) { $s2 = $s2.Substring(0, 40) + '...' }
+        $errs.Add("${at}: a map needs scope both (has '$s2')")
+    }
+    $cats = $null
+    if (& $has $Mod 'categories') { $cats = $Mod.categories }
+    if ($cats -isnot [array] -or -not ($cats -ccontains 'maps')) { $errs.Add("${at}: a map needs the maps category") }
+    return $errs.ToArray()
 }
 # END modid
 
@@ -951,7 +1030,7 @@ function Load-Pack {
 # name, else the folder name>; Why = <why Id is $null> }. Bytes over $MaxModJson, not UTF-8, not a JSON object or
 # an id that doesn't normalize give Id $null (shown as "unknown id"). Never throws.
 function ModJson-Identity($bytes, [string] $folder) {
-    $r = @{ Id = $null; Label = $folder; Why = $null; Scope = $null }
+    $r = @{ Id = $null; Label = $folder; Why = $null; Scope = $null; HasMap = $false; MapErrors = @(); MapCredits = $null; ModName = $null }
     if ($bytes -isnot [byte[]]) { $r.Why = 'unreadable'; return $r }
     if ($bytes.Length -gt $MaxModJson) { $r.Why = "over $MaxModJson bytes"; return $r }
     $o = $null
@@ -965,6 +1044,12 @@ function ModJson-Identity($bytes, [string] $folder) {
     if ($props -ccontains 'displayName' -and $null -eq (Test-ModDisplayName $o.displayName)) { $r.Label = $o.displayName }
     elseif ($props -ccontains 'name' -and $o.name -is [string] -and $o.name -cmatch $NameRx) { $r.Label = $o.name }
     if ($props -ccontains 'scope') { $r.Scope = $o.scope }
+    if ($props -ccontains 'map') {
+        $r.HasMap = $true
+        if ($props -ccontains 'name') { $r.ModName = $o.name }
+        $r.MapErrors = @(Test-ModMap $o)
+        if (-not $r.MapErrors.Count) { $r.MapCredits = $o.map.credits }
+    }
     $idv = if ($props -ccontains 'id') { $o.id } else { $null }
     $n = ConvertTo-ModId $idv
     $r.Id = $n.Id; $r.Why = $n.Error
@@ -1081,6 +1166,22 @@ function Load-Mods {
             if (-not $ident.Id) { Refuse "$what`: its $ModsRel/$name/mod.json has no valid id ($($ident.Why))" }
             $sc = Test-ModScope $ident.Scope
             if ($sc) { Refuse "$what`: its $ModsRel/$name/mod.json field $sc" }
+            # A map package (mod.json "map" block): mod.json, its credits and <Name>_P.pak, no Lua, no LogicMods pak. The
+            # block's text is untrusted; it is only checked here and never used as a path.
+            if ($ident.HasMap) {
+                if ($ident.MapErrors.Count) { Refuse "$what`: its $($ident.MapErrors[0])" }
+                if ($ident.ModName -isnot [string] -or $ident.ModName -cne $name) { Refuse "$what is a map but its mod.json name '$($ident.ModName)' is not its folder name '$name'" }
+                foreach ($k in @($z.Keys)) {
+                    if ($k -like '*.lua' -or $k -like '*/LogicMods/*') { Refuse "$what is a map (mod.json has a map block) but holds $k; a map package has no Lua and no LogicMods pak" }
+                    if ($k -cne "$ModsRel/$name/mod.json" -and $k -cne "$ModsRel/$name/$($ident.MapCredits)" -and $k -cne "NuclearNightmare/Content/Paks/${name}_P.pak") {
+                        Refuse "$what is a map but holds $k; a map package holds only $ModsRel/$name/mod.json, its credits file and NuclearNightmare/Content/Paks/${name}_P.pak"
+                    }
+                }
+                if (-not $z.Contains("$ModsRel/$name/$($ident.MapCredits)")) { Refuse "$what is a map but lacks its credits file $ModsRel/$name/$($ident.MapCredits)" }
+                if (-not $z.Contains("NuclearNightmare/Content/Paks/${name}_P.pak")) { Refuse "$what is a map but lacks NuclearNightmare/Content/Paks/${name}_P.pak" }
+                $creditsLen = $z["$ModsRel/$name/$($ident.MapCredits)"].Length
+                if ($creditsLen -lt 1 -or $creditsLen -gt $ModMapCreditsMaxBytes) { Refuse "$what is a map but its credits file must be 1 to $ModMapCreditsMaxBytes bytes (has $creditsLen)" }
+            }
         }
         $mods.Add(@{ Zip = $leafName; Name = $name; Files = $z; Ident = $ident })
     }
