@@ -11,4 +11,4 @@ Download `Install-NNMods.exe` from the latest [Release](../../releases) and doub
 
 The installer never touches your saves and can remove everything it installed. This is an unofficial, community project, not affiliated with the game's developers.
 
-Feedback and bug reports: [NuclearNightmare-Community/feedback](https://github.com/NuclearNightmare-Community/feedback). Security problems: [SECURITY.md](https://github.com/NuclearNightmare-Community/feedback/blob/main/SECURITY.md).
+Problems and questions: tell us on our Discord (see [getting help](https://github.com/NuclearNightmare-Community/.github/blob/main/SUPPORT.md)). Security problems: [SECURITY.md](https://github.com/NuclearNightmare-Community/.github/blob/main/SECURITY.md).

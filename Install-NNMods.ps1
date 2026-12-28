@@ -111,7 +111,12 @@
   lists or reads zips beside it. It asks:
     1. the game folder: the Nuclear Nightmare (Steam app 2909110) folder from Steam's libraryfolders.vdf and
        appmanifest_2909110.acf (Steam's folder from HKCU\Software\Valve\Steam SteamPath, else
-       C:\Program Files (x86)\Steam), checked like -GameDir; when there is none, a pasted path (surrounding
+       C:\Program Files (x86)\Steam), then the two HKLM Steam InstallPath values as more Steam folders, read the same
+       way; when none gives a usable folder: the InstallLocation of the 'Steam App 2909110' Uninstall key (HKLM, HKLM
+       WOW6432Node, HKCU); then, as a last resort, only <drive>:\SteamLibrary, <drive>:\Steam, <drive>:\Program Files
+       (x86)\Steam and <drive>:\Program Files\Steam on each fixed local drive (no search, 10 s in all). Every folder is
+       checked like -GameDir; registry values must be absolute local drive paths (at most 260 characters, no UNC, no
+       wildcard, no ..), else skipped; each source logs one 'lookup: ...' line. When there is none, a pasted path (surrounding
        quotes removed, checked like -GameDir, 3 tries; none given is a refusal); when Steam's folder is in use
        by another program after the wait, it first asks "Try this folder again? (y/N)" (up to 3 times);
     2. when the game folder has nn-mods-install.json: with mods on, i (update), u (uninstall), f (turn mods fully
@@ -136,7 +141,10 @@
     NN:RESULT ok|declined|refused <text>   exactly once, last; exit codes stay 0, 2 and 1
   Each answer is one stdin line (UTF-8 in UI mode).
   Test hooks (environment variables, only for tools/release/tests/run-install-tests.ps1): NN_INSTALLER_TEST_STEAM
-  replaces the Steam folder (the registry and the default path are then not read); NN_INSTALLER_TEST_WAIT=1 makes
+  replaces the Steam folder (the registry and the default path are then not read; the HKLM, uninstall-key and drive
+  lookups then read nothing real either); NN_INSTALLER_TEST_STEAM_HKLM, NN_INSTALLER_TEST_UNINSTALL and
+  NN_INSTALLER_TEST_DRIVES (each '|'-separated) replace the two HKLM InstallPath values, the uninstall keys'
+  InstallLocation values and the drive roots, and go through the same validation; NN_INSTALLER_TEST_WAIT=1 makes
   guided mode wait for Enter even when stdin is redirected; NN_INSTALLER_TEST_BUSY_WAIT=<0-30> shortens the wait
   for an exe in use (seconds); NN_INSTALLER_TEST_NO_RESULT=1 leaves out the NN:RESULT line (the window's
   "stopped unexpectedly" case).
@@ -1944,32 +1952,131 @@ function Steam-Root {
     if ($env:NN_INSTALLER_TEST_STEAM) { return $env:NN_INSTALLER_TEST_STEAM }
     try {
         $v = (Get-ItemProperty -LiteralPath 'HKCU:\Software\Valve\Steam' -Name SteamPath -ErrorAction Stop).SteamPath
-        if ($v -is [string] -and $v.Trim()) { return $v.Trim() }
+        if ($v -is [string] -and $v.Trim()) { $safe = Safe-RegPath 'HKCU Steam SteamPath' $v; if ($safe) { return $safe } }
     } catch { }
     'C:\Program Files (x86)\Steam'
 }
-# The game folders Steam's library files name for app 2909110 (existing folders only, Steam's own folder first).
-function Find-SteamGame {
-    $root = Steam-Root
-    $libs = @($root)
-    foreach ($vdf in (Join-Path $root 'steamapps\libraryfolders.vdf'), (Join-Path $root 'config\libraryfolders.vdf')) {
-        $t = Read-SteamFile $vdf
-        if ($t) { $libs += @(Vdf-Values $t 'path') }
+function Lookup([string] $line) { Report "lookup: $line" }
+# A registry (or test hook) value as a path: a [string] of at most 260 characters, an absolute local drive path, no UNC,
+# none of * ? " < > |, no control character, no .. segment. Returns it trimmed, or $null with a "lookup:" line.
+function Safe-RegPath([string] $source, $v) {
+    if ($null -eq $v -or ($v -is [string] -and -not $v.Trim())) { Lookup "${source}: not set"; return $null }
+    $why = $null
+    if ($v -isnot [string]) { $why = 'not a string' }
+    elseif ($v.Length -gt 260) { $why = 'longer than 260 characters' }
+    elseif ($v -match '[\x00-\x1f\x7f]') { $why = 'holds a control character' }
+    elseif ($v.Trim() -match '^[\\/]{2}') { $why = 'a network (UNC) path' }
+    elseif ($v.Trim() -notmatch '^[A-Za-z]:[\\/]') { $why = 'not an absolute local drive path' }
+    elseif ($v.Trim().Substring(2).Contains(':')) { $why = 'holds a second colon (a stream name)' }
+    elseif ($v -match '[*?"<>|]') { $why = 'holds one of * ? " < > |' }
+    elseif (@($v.Trim() -split '[\\/]') -contains '..') { $why = 'holds a .. segment' }
+    if ($why) {
+        $shown = if ($v -is [string]) { ($v.Substring(0, [Math]::Min(60, $v.Length)) -replace '[^\x20-\x7e]', '?') } else { "$($v.GetType().Name)" }
+        Lookup "${source}: skipped ($why): $shown"
+        return $null
     }
-    $seen = Path-Set @()
+    $v.Trim()
+}
+function Reg-Value([string] $key, [string] $name) {
+    try { (Get-ItemProperty -LiteralPath $key -Name $name -ErrorAction Stop).$name } catch { $null }
+}
+# The values a lookup source holds: the test hook's list ('|' separated; it replaces the registry), nothing under
+# NN_INSTALLER_TEST_STEAM without its own hook (the real registry is never read in tests), else the registry's.
+function Source-Values([string] $hookName, [string] $hookLabel, [object[]] $real) {
+    $out = New-Object Collections.Generic.List[object]
+    $h = [Environment]::GetEnvironmentVariable($hookName)
+    if ($h) {
+        foreach ($x in $h.Split('|')) { $out.Add(@{ Source = $hookLabel; Value = $x }) }
+    } elseif ($env:NN_INSTALLER_TEST_STEAM) {
+        Lookup "${hookLabel}: not read (test run without $hookName)"
+    } else {
+        foreach ($r in $real) { $out.Add(@{ Source = $r.Source; Value = (Reg-Value $r.Key $r.Name) }) }
+    }
+    , $out
+}
+# The game folder one library folder's appmanifest names (an existing folder), or $null. Same installdir rules always.
+function Manifest-Game([string] $full) {
+    $acf = Read-SteamFile (Join-Path $full "steamapps\appmanifest_$SteamAppId.acf")
+    if (-not $acf) { return $null }
+    $dir = @(Vdf-Values $acf 'installdir') | Select-Object -First 1
+    if (-not $dir -or $dir -match '[\\/:*?"<>|]' -or -not $dir.Trim('. ')) { return $null }
+    $g = Join-Path $full "steamapps\common\$dir"
+    if (Test-Path -LiteralPath $g -PathType Container) { $g } else { $null }
+}
+# The game folders named by the libraries under the Steam roots (each root's own folder, then its libraryfolders.vdf
+# paths); libraries read before (in $script:seenLibs) are skipped.
+function Steam-Libraries-Games([string[]] $roots) {
     $found = New-Object Collections.Generic.List[string]
-    foreach ($lib in $libs) {
-        if (-not $lib -or $lib -notmatch '^[A-Za-z]:[\\/]') { continue }
-        try { $full = Full-Path $lib } catch { continue }
-        if (-not $seen.Add($full)) { continue }
-        $acf = Read-SteamFile (Join-Path $full "steamapps\appmanifest_$SteamAppId.acf")
-        if (-not $acf) { continue }
-        $dir = @(Vdf-Values $acf 'installdir') | Select-Object -First 1
-        if (-not $dir -or $dir -match '[\\/:*?"<>|]' -or -not $dir.Trim('. ')) { continue }
-        $g = Join-Path $full "steamapps\common\$dir"
-        if (Test-Path -LiteralPath $g -PathType Container) { $found.Add($g) }
+    foreach ($root in $roots) {
+        $libs = @($root)
+        foreach ($vdf in (Join-Path $root 'steamapps\libraryfolders.vdf'), (Join-Path $root 'config\libraryfolders.vdf')) {
+            $t = Read-SteamFile $vdf
+            if ($t) { $libs += @(Vdf-Values $t 'path') }
+        }
+        foreach ($lib in $libs) {
+            if (-not $lib -or $lib -notmatch '^[A-Za-z]:[\\/]') { continue }
+            try { $full = Full-Path $lib } catch { continue }
+            if (-not $script:seenLibs.Add($full)) { continue }
+            $g = Manifest-Game $full
+            if ($g) { $found.Add($g) }
+        }
     }
     , $found
+}
+# Stage 1: Steam's own answer (HKCU SteamPath, else the default path), then the two HKLM InstallPath values.
+function Stage-Steam {
+    $root = Steam-Root
+    Lookup "Steam folder (HKCU SteamPath, else the default path): $root"
+    $roots = @($root)
+    foreach ($e in (Source-Values 'NN_INSTALLER_TEST_STEAM_HKLM' 'HKLM Steam InstallPath (test hook)' @(
+                @{ Source = 'HKLM WOW6432Node Steam InstallPath'; Key = 'HKLM:\SOFTWARE\WOW6432Node\Valve\Steam'; Name = 'InstallPath' },
+                @{ Source = 'HKLM Steam InstallPath'; Key = 'HKLM:\SOFTWARE\Valve\Steam'; Name = 'InstallPath' }))) {
+        $v = Safe-RegPath $e.Source $e.Value
+        if ($v) { Lookup "$($e.Source): Steam folder $v"; $roots += $v }
+    }
+    $r = Steam-Libraries-Games $roots
+    if (-not $r.Count) { Report "Steam doesn't list Nuclear Nightmare (app $SteamAppId) in its library files ($root)" }
+    foreach ($g in $r) { @{ Path = $g; How = 'Steam' } }
+}
+# Stage 2: the Uninstall keys' InstallLocation, each as a game folder directly.
+function Stage-Uninstall {
+    $u = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\Steam App 2909110'
+    foreach ($e in (Source-Values 'NN_INSTALLER_TEST_UNINSTALL' 'uninstall key (test hook)' @(
+                @{ Source = 'uninstall key HKLM'; Key = "HKLM:\$u"; Name = 'InstallLocation' },
+                @{ Source = 'uninstall key HKLM WOW6432Node'; Key = "HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\Steam App 2909110"; Name = 'InstallLocation' },
+                @{ Source = 'uninstall key HKCU'; Key = "HKCU:\$u"; Name = 'InstallLocation' }))) {
+        $v = Safe-RegPath $e.Source $e.Value
+        if (-not $v) { continue }
+        if (Test-Path -LiteralPath $v -PathType Container) { Lookup "$($e.Source): found $v"; @{ Path = $v; How = 'the uninstall key' } }
+        else { Lookup "$($e.Source): no folder there ($v)" }
+    }
+}
+# The fixed local drives' roots (never network, removable, optical or RAM), or the test hook's folders.
+function Drive-Roots {
+    $h = $env:NN_INSTALLER_TEST_DRIVES
+    if ($h) { return @($h.Split('|')) }
+    if ($env:NN_INSTALLER_TEST_STEAM) { Lookup 'drives: not read (test run without NN_INSTALLER_TEST_DRIVES)'; return @() }
+    $r = @()
+    $drives = @(); try { $drives = @([IO.DriveInfo]::GetDrives()) } catch { }
+    foreach ($d in $drives) { try { if ($d.DriveType -eq [IO.DriveType]::Fixed -and $d.IsReady) { $r += $d.RootDirectory.FullName } } catch { } }
+    $r
+}
+# Stage 3, last resort: four library folders per fixed drive, no search, 10 s in all.
+function Stage-Drives {
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    foreach ($d in @(Drive-Roots)) {
+        $root = Safe-RegPath 'drive' $d
+        if (-not $root) { continue }
+        $hit = $false
+        foreach ($sub in 'SteamLibrary', 'Steam', 'Program Files (x86)\Steam', 'Program Files\Steam') {
+            if ($clock.Elapsed.TotalSeconds -ge 10) { Lookup 'drives: the 10 s budget is spent, no more probing'; return }
+            try { $full = Full-Path (Join-Path $root $sub) } catch { continue }
+            if (-not $script:seenLibs.Add($full)) { Lookup "drive ${root}: $full was already read"; $hit = $true; continue }
+            $g = Manifest-Game $full
+            if ($g) { Lookup "drive ${root}: found $g"; @{ Path = $g; How = 'a drive probe' }; $hit = $true }
+        }
+        if (-not $hit) { Lookup "drive ${root}: no game there" }
+    }
 }
 # Checks a game folder exactly like -GameDir; reports why it is not usable.
 function Try-Game([string] $dir) {
@@ -1982,22 +2089,26 @@ function Try-Game([string] $dir) {
         return $false
     }
 }
-# The game folder from Steam's library files ('steam'), else a pasted one ('picked').
+# The game folder: the stages in order (Steam's answer, the uninstall keys, the fixed drives), each only when no earlier
+# one gave a usable folder ('steam'), else a pasted one ('picked').
 function Choose-Game {
-    $found = Find-SteamGame
-    if ($found.Count) {
-        $g = $found[0]
-        Report "game folder found through Steam: $g"
-        $ok = Try-Game $g
-        # Busy (another program holds the exe): offer to try the same folder again, up to 3 times.
-        for ($r = 1; -not $ok -and $script:busy -and $r -le 3; $r++) {
-            if (-not (Ask-YesNo 'Try this folder again?')) { break }
-            Report 'answer: try again'
+    $script:seenLibs = Path-Set @()
+    $seen = Path-Set @()
+    foreach ($stage in 'Stage-Steam', 'Stage-Uninstall', 'Stage-Drives') {
+        foreach ($c in @(& $stage)) {
+            try { $key = Full-Path $c.Path } catch { continue }
+            if (-not $seen.Add($key)) { Lookup "$($c.How): $($c.Path) was already tried"; continue }
+            $g = $c.Path
+            if ($c.How -ceq 'Steam') { Report "game folder found through Steam: $g" } else { Report "game folder found through $($c.How): $g" }
             $ok = Try-Game $g
+            # Busy (another program holds the exe): offer to try the same folder again, up to 3 times.
+            for ($r = 1; -not $ok -and $script:busy -and $r -le 3; $r++) {
+                if (-not (Ask-YesNo 'Try this folder again?')) { break }
+                Report 'answer: try again'
+                $ok = Try-Game $g
+            }
+            if ($ok) { return 'steam' }
         }
-        if ($ok) { return 'steam' }
-    } else {
-        Report "Steam doesn't list Nuclear Nightmare (app $SteamAppId) in its library files ($(Steam-Root))"
     }
     Pick-Folder
     'picked'
